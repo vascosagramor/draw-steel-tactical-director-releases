@@ -1,5 +1,5 @@
 export const ID = 'draw-steel-tactical-director';
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 export const CHARS = ['might','agility','reason','intuition','presence'];
 export const path = (o,p) => p.split('.').reduce((v,k)=>v?.[k],o);
 export const num = v => (typeof v==='number' || (typeof v==='string' && v.trim()!=='')) && Number.isFinite(Number(v)) ? Number(v) : null;
@@ -58,4 +58,34 @@ export function pairDistance(a,b,grid) {
   if(grid?.isSquare) {value=squareDistance(a.cells,b.cells);if(value!==null) method='occupied squares / Chebyshev';}
   if(value===null && a.center && b.center && grid?.measurePath) {try {const m=grid.measurePath([a.center,b.center]); const unit=num(grid.distance); if(unit>0 && num(m.distance)!==null) {value=m.distance/unit;method='center-to-center grid measurement (approximate)';}} catch{}}
   return {tokenId:b.id,name:b.name,side:b.side,value,method,elevationDelta:a.elevation!==null&&b.elevation!==null?b.elevation-a.elevation:null,levelMismatch:a.levelId!=null&&b.levelId!=null&&a.levelId!==b.levelId};
+}
+
+// Foundry encounters can be scene-linked or global. Never select a combat linked to another scene.
+export function documentId(v) { return typeof v==='string'?v:(v?.id??v?._id??null); }
+export function describeCombat(c,sceneId,tokenIds=[]) {
+  const linkedSceneId=documentId(c.scene)??documentId(c._source?.scene)??documentId(c.sceneId);
+  const tokens=new Set(tokenIds);
+  const members=values(c.combatants);
+  const matches=members.filter(m=>{
+    const sid=documentId(m.sceneId)??documentId(m.scene)??documentId(m.token?.parent)??documentId(m._source?.sceneId);
+    const tid=documentId(m.tokenId)??documentId(m.token)??documentId(m._source?.tokenId);
+    return tokens.has(tid)&&(!sid||sid===sceneId);
+  }).length;
+  return {id:c.id,name:c.name??null,linkedSceneId,global:linkedSceneId===null,active:!!c.active,started:!!c.started,round:c.round??null,turn:c.turn??null,memberCount:members.length,matchingTokens:matches,applicable:linkedSceneId===sceneId||(linkedSceneId===null&&matches>0)};
+}
+export function chooseCombat(candidates,sceneId,tokenIds=[],preferred={}) {
+  const unique=[...new Map(candidates.filter(c=>c?.id).map(c=>[c.id,c])).values()];
+  const descriptions=unique.map(c=>({...describeCombat(c,sceneId,tokenIds),viewed:c.id===preferred.viewed,collectionActive:c.id===preferred.active}));
+  // Active started encounter takes precedence over merely viewed preparation encounters.
+  const score=d=>[Number(d.started),Number(d.active||d.collectionActive),Number(d.viewed),d.matchingTokens,Number(!d.global)];
+  const ranked=descriptions.filter(d=>d.applicable).sort((a,b)=>{const aa=score(a),bb=score(b);for(let i=0;i<aa.length;i++)if(aa[i]!==bb[i])return bb[i]-aa[i];return 0;});
+  const selected=ranked[0]??null;
+  // Refuse indistinguishable candidates rather than silently picking the wrong encounter.
+  const ambiguous=ranked.length>1&&score(ranked[0]).every((v,i)=>v===score(ranked[1])[i]);
+  return {combat:!ambiguous&&selected?unique.find(c=>c.id===selected.id):null,diagnostics:{sceneId,preferred,selectedId:ambiguous?null:selected?.id??null,reason:ambiguous?'ambiguous':selected?'selected':unique.length?'no applicable encounter':'no encounters',candidates:descriptions}};
+}
+export function resolveMalice(actorPool,setting) {
+  const a=num(actorPool?.value);if(a!==null)return {value:a,path:'game.actors.malice.value'};
+  const b=num(setting?.value??setting);if(b!==null)return {value:b,path:'game.settings.get(draw-steel, malice)'};
+  return {value:null,path:null};
 }

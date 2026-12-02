@@ -16,7 +16,7 @@ Enable the module in a Draw Steel world as GM. Open a scene and press **Alt+T**,
 await game.modules.get('draw-steel-tactical-director').api.open();
 ```
 
-The first version, 0.1.0 (alpha), is a read-only battlefield analyzer, not yet a tactical recommendation engine. Live integration with Foundry and the NPC/Malice schema is not yet validated. Diagnostic JSON is generated locally and may contain private game data; do not post it publicly without review.
+Version 0.1.1 (alpha, combat diagnostics patch) is a read-only battlefield analyzer, not yet a tactical recommendation engine. Live integration with Foundry and the NPC/Malice schema is not yet validated. Diagnostic JSON is generated locally and may contain private game data; do not post it publicly without review.
 
 ## Releases
 

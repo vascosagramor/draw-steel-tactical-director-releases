@@ -70,4 +70,4 @@ jobs:
             echo "Release $tag already exists. Bump the version before publishing different files."
             exit 1
           fi
-          gh release create "$tag" dist/module.json dist/module.zip --target "$SOURCE_SHA" --title "Tactical Director Assistant $tag" --notes "Experimental release for Foundry VTT 14. See README for limitations. Foundry integration validation pending for 0.1.0." --latest
+          gh release create "$tag" dist/module.json dist/module.zip --target "$SOURCE_SHA" --title "Tactical Director Assistant $tag" --notes "Experimental release for Foundry VTT 14. See README for limitations. Live validation of this version is pending." --latest
