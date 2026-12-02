@@ -1,0 +1,73 @@
+name: Publish Foundry release
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'package/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: foundry-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate runtime snapshot
+        run: |
+          node --check package/scripts/core.mjs
+          node --check package/scripts/main.mjs
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const m = JSON.parse(fs.readFileSync('package/module.json','utf8'));
+          const base = 'https://github.com/vascosagramor/draw-steel-tactical-director-releases';
+          if (m.id !== 'draw-steel-tactical-director' || !/^\d+\.\d+\.\d+$/.test(m.version)) throw new Error('Invalid package ID or version');
+          if (m.manifest !== base + '/releases/latest/download/module.json') throw new Error('Invalid manifest URL');
+          if (m.download !== base + '/releases/download/v' + m.version + '/module.zip') throw new Error('Invalid download URL');
+          for (const f of [...m.esmodules, ...m.styles]) if (!fs.existsSync('package/' + f)) throw new Error('Missing runtime file ' + f);
+          JS
+      - name: Package approved runtime files only
+        run: |
+          mkdir -p dist
+          cp package/module.json dist/module.json
+          (cd package && zip -q ../dist/module.zip module.json scripts/core.mjs scripts/main.mjs styles.css README.md)
+          unzip -t dist/module.zip
+          unzip -p dist/module.zip module.json | cmp - dist/module.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foundry-package
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: foundry-package
+          path: dist
+      - name: Publish immutable version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.version' dist/module.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Bump the version before publishing different files."
+            exit 1
+          fi
+          gh release create "$tag" dist/module.json dist/module.zip --target "$SOURCE_SHA" --title "Tactical Director Assistant $tag" --notes "Experimental release for Foundry VTT 14. See README for limitations. Foundry integration validation pending for 0.1.0." --latest

@@ -1,0 +1,34 @@
+{
+  "id": "draw-steel-tactical-director",
+  "title": "Draw Steel — Tactical Director Assistant",
+  "description": "GM-only, read-only battlefield analyzer and diagnostic export for Draw Steel.",
+  "version": "0.1.0",
+  "authors": [
+    {
+      "name": "TDA — Independent Project"
+    }
+  ],
+  "compatibility": {
+    "minimum": "14",
+    "maximum": "14"
+  },
+  "relationships": {
+    "systems": [
+      {
+        "id": "draw-steel",
+        "type": "system"
+      }
+    ]
+  },
+  "esmodules": [
+    "scripts/main.mjs"
+  ],
+  "styles": [
+    "styles.css"
+  ],
+  "readme": "https://github.com/vascosagramor/draw-steel-tactical-director-releases#installation",
+  "url": "https://github.com/vascosagramor/draw-steel-tactical-director-releases",
+  "manifest": "https://github.com/vascosagramor/draw-steel-tactical-director-releases/releases/latest/download/module.json",
+  "download": "https://github.com/vascosagramor/draw-steel-tactical-director-releases/releases/download/v0.1.0/module.zip",
+  "changelog": "https://github.com/vascosagramor/draw-steel-tactical-director-releases/releases"
+}
