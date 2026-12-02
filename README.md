@@ -18,10 +18,10 @@ await game.modules.get('draw-steel-tactical-director').api.open();
 
 ## Scope
 
-Version 0.3.1 — Advisor UX: four separate tabs, visible expected damage and Stamina loss, action/target/cost/movement cards and expandable tier and route details. The current monster receives a separate conditional full-turn preview even after initiative is decremented. Verify the actual remaining actions; the module does not track action use. Future activations are ranked separately. The rules and bounded spatial estimates remain experimental, and squad/group support, cover, concealment, large attackers, 3D and actual action history are incomplete. No combat state is modified. Diagnostic exports may contain private world data.
+Version 0.3.2 — Tactical Action Planner. Conditional turn plans for known Goblin Underboss support features: Get Reckless! with optional protection, ally range/native LOE and remaining activation indicator, Goblin Mode simulated speed boost and Swordplay. Standard melee Charge with fixed NPC Free Strike and Advance/Defend fallback for unsupported direct attacks. Independent plans with separate cost, damage, ally benefits and simulated remaining Malice; no common support-vs-damage ranking. Read-only. No generic buff interpreter, second Advance, squad support, action history, complete geometry, 3D or automatic execution. 112 automated tests passed; live validation pending. Diagnostic exports may contain private world data.
 
 ## Testing
 
-Start the turn of a single ungrouped monster, open Advisor and verify the current-turn card is separate from upcoming activations. Check the visible expected damage and expand the tier breakdown. Test tab navigation and automatic updates, then export JSON (schema 6). The 103 automated tests passed; live UI and active-turn behavior still require validation. No route in the supported subset does not prove impossibility. Internal documentation, tests and world reports are not distributed.
+With an ungrouped Goblin Underboss 8 squares from the heroes, two goblin allies within Burst 5, unobstructed square grid and 10 Malice, begin its turn and review the current-turn plans. Verify the conditional Goblin Mode branch, protected and unprotected Get Reckless! options, and standard Charge where a route exists. Change Malice to zero and test Dazed. Confirm no live mutation. Export JSON schema 7. Unsupported routes and timing remain conditional. Internal documentation, tests and private world reports are not distributed.
 
 Not affiliated with Foundry VTT or MCDM.

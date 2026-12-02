@@ -1,7 +1,8 @@
+import {planTurn} from './action-planner.mjs';
 import {capturePreparedActor,capturePreparedAbility,evaluatePreparedAttack,candidateBudget} from './integration.mjs';
 import {powerDistribution,creatureState} from './rules.mjs';
 export const ID = 'draw-steel-tactical-director';
-export const VERSION = '0.3.1';
+export const VERSION = '0.3.2';
 export const CHARS = ['might','agility','reason','intuition','presence'];
 export const path = (o,p) => p.split('.').reduce((v,k)=>v?.[k],o);
 export const num = v => (typeof v==='number' || (typeof v==='string' && v.trim()!=='')) && Number.isFinite(Number(v)) ? Number(v) : null;
@@ -118,7 +119,7 @@ export function estimateDamage(a,extraEdge=0){
   return {tiers,probabilities,expected:Math.round(tiers.reduce((s,v,i)=>s+v*probabilities[i],0)*100)/100};
 }
 export function tacticalAdvisor(report,spatial=null){
-  const result={status:'planning-only',candidates:[],activeCandidates:[],activeEnemies:[],maliceOptions:[],notes:[
+  const result={status:'planning-only',candidates:[],activeCandidates:[],activeEnemies:[],activePlans:[],futurePlans:[],maliceOptions:[],notes:[
     'Planejamento de próxima ativação. Confirme lado da iniciativa, ações restantes, linha de efeito, terreno e regras textuais.',
     'Estimativas condicionais: dano líquido e perda de Stamina quando dados preparados suportados; sem cobertura/ocultação, reações ou efeitos textuais completos. Score heurístico.'
   ],excluded:[]};
@@ -150,6 +151,8 @@ export function tacticalAdvisor(report,spatial=null){
     }
     const speed=num(t.actor.speed); // prepared speed: never apply Slowed twice
     if(t.actor.status?.includes('surprised')){result.excluded.push({name:t.name,reason:'Surprised: confirmar elegibilidade e timing.'});continue;}
+    const attackRows=active?result.activeCandidates:result.candidates;
+    const before=attackRows.length;
     for(const a of t.actor.abilities??[]){
       if(a.action!=='main'||!['melee','ranged'].includes(a.distance?.type)||!['creature','creatureObject','enemy'].includes(a.target?.type)||num(a.target?.value)!==1||a.category==='freeStrike'||a.trigger||a.rawSystem?.prerequisites?.value)continue;
       if(report.systemVersion==='1.2.3'&&(t.actor.prepared?.restrictions?.types?.includes(a.action)||t.actor.prepared?.restrictions?.dsids?.includes(a.dsid)))continue;
@@ -197,6 +200,10 @@ export function tacticalAdvisor(report,spatial=null){
         const score=Math.round((metric-0.2*movementCost-0.4*cost)*100)/100;
         (active?result.activeCandidates:result.candidates).push({scope:active?'active-preview':'future',actorId:t.id,actor:t.name,role:t.actor.role,abilityId:a.id,ability:a.name,targetId:h.id,target:h.name,distance,range,minimumMove:gap,movementCost,spatial:spatialPlan,plan,cost,estimate,score,scoreBasis:integrated?.expectedNet!=null?'conditional-net':'gross-only',legality:{status:'conditional',budget,unresolved:[...(spatialPlan?.status==='path-found'?[]:['line-of-effect','spatial-path']),'cover-concealment','terrain-effects','opportunity-attacks','turn-timing','specific-ability-rules','action-history']},notes});
       }
+    }
+    if(report.systemVersion==='1.2.3'&&spatial){
+      const plans=planTurn({actor:t,allies:enemies,heroes,members,pool,spatial,active,hasAttack:attackRows.length>before});
+      (active?result.activePlans:result.futurePlans).push(...plans);
     }
   }
   const compare=(a,b)=>Number(b.scoreBasis==='conditional-net')-Number(a.scoreBasis==='conditional-net')||Number(b.spatial?.status==='path-found')-Number(a.spatial?.status==='path-found')||b.score-a.score||a.movementCost-b.movementCost||a.cost-b.cost||a.actor.localeCompare(b.actor)||a.target.localeCompare(b.target);

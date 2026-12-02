@@ -11,7 +11,7 @@ const path=p=>Array.isArray(p)&&p.length?p.map(cell).join(' → '):'—';
 const metric=(name,value)=>'<div class="tda-metric"><span>'+esc(name)+'</span><strong>'+esc(value)+'</strong></div>';
 const list=items=>items.length?'<ul class="tda-note-list">'+items.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':'';
 export function tabBar(view,s){
-  const counts={advisor:(s.advisor?.candidates?.length??0)+(s.advisor?.activeCandidates?.length??0),malice:s.advisor?.maliceOptions?.length??0,diagnostics:s.errors?.length??0};
+  const counts={advisor:(s.advisor?.candidates?.length??0)+(s.advisor?.activeCandidates?.length??0)+(s.advisor?.activePlans?.length??0)+(s.advisor?.futurePlans?.length??0),malice:s.advisor?.maliceOptions?.length??0,diagnostics:s.errors?.length??0};
   return '<nav class="tda-tabs" aria-label="Painéis do Tactical Director">'+tabs.map(([id,label])=>'<button type="button" data-cmd="tab" data-view="'+id+'" aria-pressed="'+(id===view)+'" class="'+(id===view?'is-active':'')+'">'+label+(id==='sheet'?'':' <span>'+counts[id]+'</span>')+'</button>').join('')+'</nav>';
 }
 export function candidateHTML(c,{primary=false,active=false}={}){
@@ -43,19 +43,28 @@ function cards(rows,active){
   return rows.slice(0,3).map((c,i)=>candidateHTML(c,{primary:i===0,active})).join('')+
     (rows.length>3?'<details data-state="'+(active?'current-more':'future-more')+'"><summary>Mais alternativas ('+(Math.min(rows.length,10)-3)+')</summary>'+rows.slice(3,10).map(c=>candidateHTML(c,{active})).join('')+'</details>':'');
 }
+export function turnPlanHTML(p){
+  const b=p.beneficiaries??[],now=b.filter(x=>x.remainingActivation).length;
+  const steps='<ol class="tda-note-list">'+p.steps.map(s=>'<li><b>'+esc(s.name)+'</b> · '+esc(s.action)+(s.cost?' · '+fmt(s.cost)+' Malice':'')+'<br>'+esc(s.detail)+'</li>').join('')+'</ol>';
+  return '<article class="tda-card tda-primary"><header class="tda-card-head"><span class="tda-kicker">Plano de turno · '+esc(p.role??'geral')+'</span><span class="tda-badge">Condicional</span></header><h3>'+esc(p.title)+'</h3><p class="tda-actor-target">'+esc(p.actor)+(p.target?' → '+esc(p.target):'')+'</p>'+steps+
+    '<div class="tda-metrics">'+metric('Dano direto líquido',fmt(p.directDamage))+metric('Malice total',fmt(p.cost))+metric('Malice restante (sim.)',fmt(p.remaining))+metric('Aliados beneficiados',b.length)+'</div>'+
+    (b.length?'<p><b>Aliados:</b> '+esc(b.map(x=>x.name+(x.remainingActivation?' (ativação restante)':' (sem ativação restante confirmada)')).join(' · '))+'</p><p>Ativações restantes: '+now+' · Benefício coletivo não convertido em dano.</p>':'')+
+    '<details data-state="'+esc(JSON.stringify([p.scope,p.actorId,p.id]))+'"><summary>Rota e condições do plano</summary>'+(p.spatial?'<p>Advance: '+esc(path(p.spatial.advancePath))+'</p><p>Charge: '+esc(path(p.spatial.chargePath))+'</p>':'')+list(p.notes??[])+'</details></article>';
+}
+function plans(rows){return rows.length?'<p class="tda-section-note">Planos de turno — alternativas independentes, não acumular os custos. Sem ranking comum de dano e suporte.</p>'+rows.slice(0,6).map(turnPlanHTML).join(''):'';}
 export function advisorHTML(s){
   const a=s.advisor;
   if(!a)return '<p class="tda-empty">Advisor indisponível. Consulte Diagnóstico.</p>';
   const active=a.activeEnemies??[],current=a.activeCandidates??[],future=a.candidates??[];
-  const exclusions=a.excluded??[];
+  const exclusions=a.excluded??[],activePlans=a.activePlans??[],futurePlans=a.futurePlans??[];
   const activeReasons=active.map(t=>({name:t.name,reasons:[...new Set(exclusions.filter(x=>x.actorId===t.id).map(x=>x.reason))]}));
   const currentSection=active.length?
     '<section class="tda-section"><h2>Turno atual</h2><p class="tda-current">'+esc(active.map(t=>t.name).join(' · '))+'</p><p class="tda-callout">Prévia condicional com orçamento de turno completo a partir da posição atual. Confirme Main Action, movimento restante e timing; não rastreamos ações já usadas.</p>'+
-    (current.length?cards(current,true):'<p class="tda-empty">Nenhuma estimativa suportada para o monstro ativo.</p>'+list(activeReasons.flatMap(t=>t.reasons.map(r=>t.name+': '+r))))+'</section>':
+    plans(activePlans)+(current.length?cards(current,true):activePlans.length?' <p class="tda-section-note">Sem ataque direto calculado no estado original; veja planos acima.</p>':'<p class="tda-empty">Nenhuma estimativa suportada para o monstro ativo.</p>'+list(activeReasons.flatMap(t=>t.reasons.map(r=>t.name+': '+r))))+'</section>':
     '<section class="tda-section"><h2>Turno atual</h2><p class="tda-empty">Nenhum monstro ativo identificado. Selecione uma próxima ativação no Combat Tracker.</p></section>';
-  return currentSection+'<section class="tda-section"><h2>Próximas ativações <span class="tda-count">'+future.length+'</span></h2>'+
+  return currentSection+'<section class="tda-section"><h2>Próximas ativações <span class="tda-count">'+(future.length+futurePlans.length)+'</span></h2>'+
     '<p class="tda-section-note">Opções para monstros com ativações restantes, não para o turno já iniciado.</p>'+
-    (future.length?cards(future,false):'<p class="tda-empty">Nenhuma opção calculada. Consulte Diagnóstico para os motivos.</p>')+
+    plans(futurePlans)+(future.length?cards(future,false):futurePlans.length?'':'<p class="tda-empty">Nenhuma opção calculada. Consulte Diagnóstico para os motivos.</p>')+
     '</section><details data-state="advisor-notes"><summary>Escopo e limitações</summary>'+list(a.notes??[])+'</details>';
 }
 export function maliceHTML(s){
