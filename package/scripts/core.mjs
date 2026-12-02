@@ -1,5 +1,5 @@
 export const ID = 'draw-steel-tactical-director';
-export const VERSION = '0.1.1';
+export const VERSION = '0.2.0';
 export const CHARS = ['might','agility','reason','intuition','presence'];
 export const path = (o,p) => p.split('.').reduce((v,k)=>v?.[k],o);
 export const num = v => (typeof v==='number' || (typeof v==='string' && v.trim()!=='')) && Number.isFinite(Number(v)) ? Number(v) : null;
@@ -88,4 +88,93 @@ export function resolveMalice(actorPool,setting) {
   const a=num(actorPool?.value);if(a!==null)return {value:a,path:'game.actors.malice.value'};
   const b=num(setting?.value??setting);if(b!==null)return {value:b,path:'game.settings.get(draw-steel, malice)'};
   return {value:null,path:null};
+}
+
+// Basic Tactical Advisor: conservative estimates, not a legality or execution engine.
+export function tierProbabilities(mod,edges=0,banes=0) {
+  if(![mod,edges,banes].every(Number.isFinite))return null;
+  const net=Math.min(2,Math.max(0,edges))-Math.min(2,Math.max(0,banes)), out=[0,0,0];
+  for(let a=1;a<=10;a++)for(let b=1;b<=10;b++){
+    const natural=a+b,total=natural+mod+(Math.abs(net)===1?2*net:0);
+    let tier=total<=11?0:total<=16?1:2;
+    if(Math.abs(net)===2)tier=Math.max(0,Math.min(2,tier+Math.sign(net)));
+    if(natural>=19)tier=2;
+    out[tier]++;
+  }
+  return out.map(x=>x/100);
+}
+export function simpleDamage(value,chr) {
+  const direct=num(value);if(direct!==null)return Math.max(0,direct);
+  if(typeof value!=='string'||!Number.isFinite(chr))return null;
+  if(value.trim()==='@chr')return Math.max(0,chr);
+  const m=value.trim().match(/^([+-]?\d+(?:\.\d+)?)\s*([+-])\s*@chr$/);
+  return m?Math.max(0,Number(m[1])+(m[2]==='+'?chr:-chr)):null;
+}
+export function estimateDamage(a,extraEdge=0){
+  const p=a.power??{},r=p.roll??{},chr=num(p.characteristic?.value);
+  if(r.enabled!==true||r.reactive||r.formula!=='@chr'||chr===null||r.dice?.number!==2||r.dice?.faces!==10)return null;
+  const effects=values(p.effects).filter(e=>e.type==='damage'),tiers=[0,0,0];
+  if(!effects.length)return null;
+  for(const e of effects)for(let i=0;i<3;i++){
+    const t=e.damage?.['tier'+(i+1)];
+    if(!t||!['',null,undefined,'none'].includes(t.potency?.characteristic))return null;
+    const v=simpleDamage(t.value,chr);if(v===null)return null;tiers[i]+=v;
+  }
+  const probabilities=tierProbabilities(chr,(num(r.edges)??0)+extraEdge,num(r.banes)??0);
+  return {tiers,probabilities,expected:Math.round(tiers.reduce((s,v,i)=>s+v*probabilities[i],0)*100)/100};
+}
+export function tacticalAdvisor(report){
+  const result={status:'planning-only',candidates:[],maliceOptions:[],notes:[
+    'Planejamento de próxima ativação. Confirme lado da iniciativa, ações restantes, linha de efeito, terreno e regras textuais.',
+    'Dano bruto esperado: sem imunidades, fraquezas, condições, efeitos adicionais ou ações extras de críticos. Score heurístico, não probabilidade.'
+  ],excluded:[]};
+  const c=report.combat;
+  if(!c?.started||report.defaultInitiativeMode!==true){result.status='no-supported-combat';result.notes.push('Requer combate iniciado no modo de iniciativa padrão.');return result;}
+  if(!report.scene?.grid?.isSquare){result.status='unsupported-grid';return result;}
+  if(c.current?.combatantId||c.turn!=null)result.notes.push('Turno em andamento: não rastreamos orçamento de ações; sugestões apenas para ativações futuras.');
+  const members=new Map(values(c.combatants).filter(m=>!m.sceneId||m.sceneId===report.scene.id).map(m=>[m.tokenId,m]));
+  const eligible=t=>t.actor&&members.has(t.id)&&!members.get(t.id).defeated&&!t.actor.status?.includes('dead')&&num(t.actor.stamina)>0;
+  const enemies=report.tokens.filter(t=>t.side==='enemy'&&eligible(t)),heroes=report.tokens.filter(t=>t.side==='hero'&&eligible(t)&&!t.hidden);
+  const pool=num(report.malice?.value??c.malice),catalog=new Map();
+  for(const t of enemies)for(const a of t.actor.abilities??[]){
+    if(a.category!=='maliceAncestry')continue;
+    const cost=num(a.resource),key=(a.dsid||a.compendiumSource||a.name)+'|'+cost;
+    if(!catalog.has(key))catalog.set(key,{name:a.name,cost,affordable:cost===null||pool===null?null:pool>=cost,actors:[],note:'Confirmar timing e uso anterior.'});
+    catalog.get(key).actors.push(t.name);
+  }
+  result.maliceOptions=[...catalog.values()].sort((a,b)=>(a.cost??Infinity)-(b.cost??Infinity));
+  for(const t of enemies){
+    const m=members.get(t.id);
+    if(m.active||m.id===c.current?.combatantId||!(num(m.initiative)>0)||m.groupId||t.hidden||t.actor.status?.length){
+      result.excluded.push({name:t.name,reason:'Ativo, sem ativação, grupo/squad, token oculto ou condição a avaliar manualmente.'});continue;
+    }
+    const speed=num(t.actor.speed);
+    for(const a of t.actor.abilities??[]){
+      if(a.action!=='main'||!['melee','ranged'].includes(a.distance?.type)||!['creature','creatureObject','enemy'].includes(a.target?.type)||num(a.target?.value)!==1||a.category==='freeStrike'||a.trigger||a.rawSystem?.prerequisites?.value)continue;
+      if(a.target.custom&&!(t.actor.organization==='minion'&&/per minion/i.test(a.target.custom)))continue;
+      const cost=a.resource==null?0:num(a.resource),range=num(a.distance.primary);
+      if(cost===null||cost<0||(cost>0&&(pool===null||pool<cost))||range===null||range<1)continue;
+      for(const h of heroes){
+        if(t.elevation==null||h.elevation==null||t.elevation!==h.elevation||(t.levelId&&h.levelId&&t.levelId!==h.levelId))continue;
+        const distance=squareDistance(t.cells,h.cells);if(distance===null||distance<1)continue;
+        const gap=Math.max(0,distance-range),charge=a.keywords?.includes('charge')&&a.distance.type==='melee';
+        let plan='in-range';
+        if(gap>0){if(!(speed>0))continue;if(gap<=speed)plan='advance';else if(charge&&gap<=2*speed)plan='advance-charge';else continue;}
+        const notes=[];let edge=0;
+        if(a.dsid==='bow'&&plan==='in-range'&&a.effects?.some(e=>/sniper.*doesn.t use a move action.*gains an edge/i.test(e.description??''))){edge=1;notes.push('Edge condicional: não usar Move Action nesta ativação.');}
+        const estimate=estimateDamage(a,edge);if(!estimate)continue;
+        if(gap)notes.push('Movimento mínimo teórico; sem validação de caminho ou ocupação.');
+        if(plan==='advance-charge')notes.push('Confirmar caminho de Charge e orçamento de ambas as ações.');
+        if(a.effects?.length||values(a.power?.effects).some(e=>e.type!=='damage'))notes.push('Efeitos adicionais requerem avaliação manual.');
+        if(t.actor.organization==='minion')notes.push('Minion: estimativa individual, sem squad/captain.');
+        if(h.actor.status?.length)notes.push('Condições do alvo não avaliadas.');
+        if(cost)notes.push('Custo individual; não reserva nem consome Malice.');
+        const score=Math.round((estimate.expected-0.2*gap-0.4*cost)*100)/100;
+        result.candidates.push({actorId:t.id,actor:t.name,role:t.actor.role,abilityId:a.id,ability:a.name,targetId:h.id,target:h.name,distance,range,minimumMove:gap,plan,cost,estimate,score,notes});
+      }
+    }
+  }
+  result.candidates.sort((a,b)=>b.score-a.score||a.minimumMove-b.minimumMove||a.cost-b.cost||a.actor.localeCompare(b.actor)||a.target.localeCompare(b.target));
+  result.candidates=result.candidates.slice(0,30);
+  return result;
 }

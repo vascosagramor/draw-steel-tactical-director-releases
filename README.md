@@ -16,7 +16,7 @@ Enable the module in a Draw Steel world as GM. Open a scene and press **Alt+T**,
 await game.modules.get('draw-steel-tactical-director').api.open();
 ```
 
-Version 0.1.1 (alpha, combat diagnostics patch) is a read-only battlefield analyzer, not yet a tactical recommendation engine. Live integration with Foundry and the NPC/Malice schema is not yet validated. Diagnostic JSON is generated locally and may contain private game data; do not post it publicly without review.
+Version 0.2.0 (alpha) adds the experimental Basic Tactical Advisor: ranked single-target attack candidates, gross expected damage, geometric movement estimates, and a shared Malice catalog. Suggestions require GM review; no automatic actions, verified paths, squad handling or complete rules adjudication. Live advisor integration remains unverified. Diagnostic exports may contain private game data; review before sharing.
 
 ## Releases
 

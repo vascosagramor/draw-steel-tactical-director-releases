@@ -1,3 +1,3 @@
-# Tactical Director Assistant — 0.1.1
+# Tactical Director Assistant — 0.2.0
 
-Alpha for Foundry VTT 14 and Draw Steel. Read-only battlefield analysis. Enable as GM and use Alt+T. This patch adds global combat selection diagnostics and Malice capture; live validation pending. No tactical recommendations yet. Diagnostic exports can contain private game data.
+Experimental Basic Tactical Advisor for Foundry VTT 14 and Draw Steel. Read-only. Enable as GM and press Alt+T. Supported single-target main actions are ranked by gross expected damage, geometric movement lower bound and Malice cost. Suggestions require Director review; no actions are executed. Squads, complex effects, line of effect, terrain, action budgets and target resistances are not resolved. Diagnostic exports may contain private game data. Live advisor validation pending.
