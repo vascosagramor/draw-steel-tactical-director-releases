@@ -23,7 +23,7 @@ function route(spatial,t,h,a){try{return spatial?.plan(t,h,a)??null;}catch{retur
 function attackSteps(p,name,h){
   return [...(p.advanceCost>0?[step('Advance','Move Action',0,p.advanceCost+' squares de custo')]:[]),step(name,'Main Action',0,h.name+(p.chargeCost>0?' · Charge '+p.chargeCost:''))];
 }
-export function planTurn({actor:t,allies,heroes,members,pool,spatial,active,hasAttack}){
+export function planTurn({actor:t,allies,heroes,members,pool,spatial,active,turn=null,hasAttack}){
   if(!spatial||t.actorType!=='npc'||t.actor.organization==='minion'||status(t).includes('surprised'))return [];
   const out=[],baseNotes=['Prévia de turno completo; confirmar ações restantes, timing, reações, cobertura, terreno e regras específicas.'];
   const emit=(id,title,steps,actions,extra={})=>{
@@ -69,6 +69,7 @@ export function planTurn({actor:t,allies,heroes,members,pool,spatial,active,hasA
     }
   }
   if(canBuff){
+    if(turn?.events?.length)for(const safe of paid?[true,false]:[false])emit('buff-only-'+safe,safe?'Get Reckless! protegido':'Get Reckless! sem custo',[buff(safe)],['maneuver'],{beneficiaries:benefits,directDamage:0,notes:[...baseNotes,noteBuff]});
     const h=[...heroes].filter(h=>same(t,h)).sort((a,b)=>dist(t,a)-dist(t,b))[0];
     let p=null;try{if(h&&canMove(t))p=spatial.approach?.(t,h);}catch{}
     const advance=p&&budget(t,['maneuver','move']).status==='legal';
@@ -80,6 +81,10 @@ export function planTurn({actor:t,allies,heroes,members,pool,spatial,active,hasA
     const h=[...heroes].filter(h=>same(t,h)).sort((a,b)=>dist(t,a)-dist(t,b))[0];let p=null;
     try{if(h&&canMove(t))p=spatial.approach?.(t,h);}catch{}
     const actions=p?['move']:[],defend=!restriction(t,'main','defend')&&budget(t,[...actions,'defend']).status==='legal';
+    if(turn?.events?.length){
+      if(p)emit('move-only','Advance restante',[step('Advance','Move Action',0,p.cost+' squares de custo · destino ('+p.destination.i+', '+p.destination.j+')')],['move'],{directDamage:0,spatial:{status:'path-found',destination:p.destination,advancePath:p.path,totalCost:p.cost}});
+      if(!restriction(t,'main','defend'))emit('defend-only','Defend',[step('Defend','Main Action',0,'Confirmar condições de Defend.')],['defend'],{directDamage:0});
+    }
     if(p||defend)emit('reposition','Reposicionar / defender',[...(p?[step('Advance','Move Action',0,p.cost+' squares de custo · destino ('+p.destination.i+', '+p.destination.j+')')]:[]),...(defend?[step('Defend','Main Action',0,'Confirmar condições de Defend.')]:[])],[...actions,...(defend?['defend']:[])],{directDamage:0,spatial:p?{status:'path-found',destination:p.destination,advancePath:p.path,totalCost:p.cost}:null});
   }
   return out;

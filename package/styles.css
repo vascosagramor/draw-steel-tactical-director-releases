@@ -52,3 +52,18 @@
 .tda-window .tda-tier-table {font-size:12px;margin:.4rem 0;}
 .tda-window .tda-body summary {font-size:12px;padding:.18rem 0;}
 .tda-window .tda-card details {margin-top:.45rem;}
+
+/* v0.3.3 locked script and manual action ledger */
+.tda-window .tda-follow {width:100%;margin:.45rem 0;font-weight:700;border:2px solid #caa66c;}
+.tda-window .tda-locked {border:2px solid #caa66c;}
+.tda-window .tda-script {padding-left:0;list-style:none;margin:.5rem 0;display:grid;gap:.4rem;}
+.tda-window .tda-script-step {border:1px solid #8888;border-radius:5px;padding:.5rem;display:flex;flex-direction:column;gap:.2rem;}
+.tda-window .tda-script-step.is-next {border:2px solid #caa66c;background:#caa66c14;}
+.tda-window .tda-script-step.is-done {border-left:4px solid #67a783;}
+.tda-window .tda-step-status {font-size:11px;font-weight:bold;text-transform:uppercase;}
+.tda-window .tda-script-step p {margin:.1rem 0;}
+.tda-window .tda-script-step b {font-size:15px;}
+.tda-window .tda-turn-buttons {display:flex;gap:.3rem;flex-wrap:wrap;margin:.4rem 0;}
+.tda-window .tda-turn-buttons button {width:auto;flex:1 1 auto;font-size:12px;white-space:normal;}
+.tda-window .tda-turn-state {border-top:1px solid #8886;margin-top:.6rem;padding-top:.5rem;}
+.tda-window .tda-ledger .tda-metric strong {font-size:12px;line-height:1.4;}

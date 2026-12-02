@@ -1,8 +1,10 @@
+import {TurnTracker,planForChoice,planAllowed,lockedChecks} from './turn-state.mjs';
 import {tabBar,advisorHTML,maliceHTML,diagnosticsHTML} from './advisor-ui.mjs';
 import {createSpatialPlanner} from './spatial.mjs';
 import {createFoundrySpatialOracle} from './spatial-foundry.mjs';
 import {ID, VERSION, num, plain, values, classify, normalizeActor, pairDistance, pick, documentId, chooseCombat, resolveMalice, tacticalAdvisor} from './core.mjs';
 let app=null, timer=null, selectedId=null, auto=true, view='advisor', last=null, overrides=new Map();
+const tracker=new TurnTracker();
 const log=(...args)=>console.log(`[${ID}]`,...args);
 const permitted=()=>game.user?.isGM && game.system?.id==='draw-steel';
 const guard=()=>{if(!permitted()) throw new Error('TDA requires a GM in a Draw Steel world.');};
@@ -36,8 +38,8 @@ function captureCombat(scene,malice){
 }
 function snapshot(){
   guard();const start=performance.now();const scene=canvas?.scene,grid=canvas?.grid;
-  const base={reportVersion:7,moduleVersion:VERSION,generatedAt:new Date().toISOString(),foundryVersion:game.version,systemVersion:game.system.version,scene:null,combat:null,combatDiagnostics:null,malice:null,defaultInitiativeMode:null,tokens:[],errors:[],selectedId:null,distances:[],warnings:[]};
-  if(!canvas?.ready||!scene){base.warnings.push('Canvas not ready or no active scene.');return base;}
+  const base={reportVersion:8,moduleVersion:VERSION,generatedAt:new Date().toISOString(),foundryVersion:game.version,systemVersion:game.system.version,scene:null,combat:null,combatDiagnostics:null,malice:null,defaultInitiativeMode:null,tokens:[],errors:[],selectedId:null,distances:[],warnings:[]};
+  if(!canvas?.ready||!scene){tracker.sync(base);base.warnings.push('Canvas not ready or no active scene.');return base;}
   base.scene={id:scene.id,name:scene.name,grid:{type:scene.grid?.type,size:grid?.size??null,distance:grid?.distance??null,units:scene.grid?.units??null,isSquare:!!grid?.isSquare},walls:values(scene.walls).map(w=>({id:w.id,c:plain(w.c),move:w.move,sight:w.sight,door:w.door,ds:w.ds})),regions:values(scene.regions).map(r=>({id:r.id,name:r.name,shapes:plain(r.shapes),behaviors:values(r.behaviors).map(b=>({type:b.type,system:plain(b.system),disabled:b.disabled}))})),levels:values(scene.levels).map(l=>({id:l.id,name:l.name}))};
   try{base.malice=captureMalice();base.defaultInitiativeMode=game.combats?.isDefaultInitiativeMode??null;const result=captureCombat(scene,base.malice);base.combat=result.combat;base.combatDiagnostics=result.diagnostics;if(!base.combat)base.warnings.push('Combat not selected: '+result.diagnostics.reason);}catch(e){base.errors.push({scope:'combat',message:String(e)});}
   for(const t of canvas.tokens?.placeables??[]){try{base.tokens.push(captureToken(t,scene,grid));}catch(e){base.errors.push({scope:'token',id:t.id,name:t.name,message:String(e)});}}
@@ -48,6 +50,7 @@ function snapshot(){
   if(selected)base.distances=base.tokens.filter(t=>t.id!==selectedId).map(t=>pairDistance(selected,t,grid)).sort((a,b)=>(a.value??Infinity)-(b.value??Infinity));
   base.warnings.push('Distances are planar, not movement costs or legal attack ranges. Spatial paths are experimental and conditional; cover, concealment, damaging terrain, mixed elevation and unsupported footprints need GM review.','Sides are inferred from token disposition; use manual override for exceptions.','Unknown fields remain null. Raw system data is included for debugging.');
   if(base.malice?.value==null)base.warnings.push('Malice field not resolved; inspect report.');
+  base.turnState=tracker.sync(base);base.lockedChecks=lockedChecks(base,base.turnState);
   try{const spatial=game.system.version==='1.2.3'?createSpatialPlanner(base,createFoundrySpatialOracle(base,canvas,CONFIG)):null;base.advisor=tacticalAdvisor(base,spatial);base.spatialDiagnostics=spatial?.diagnostics()??null;}catch(e){base.errors.push({scope:'advisor',message:String(e)});}
   base.elapsedMs=Math.round((performance.now()-start)*100)/100;last=base;return base;
 }
@@ -68,11 +71,29 @@ function renderPanel(s){
   <div class="tda-context"><span><b>Round ${e(c?.round)}</b></span><span>Malice <b>${e(s.malice?.value)}</b></span><span>${e(s.elapsedMs)} ms</span></div><p class="tda-active-label">${activeNames?'Ativo: '+e(activeNames):'Sem monstro ativo identificado'}</p>${tabBar(view,s)}</header><div class="tda-body" data-view="${view}">${content}</div><footer class="tda-footer">v${VERSION} · Somente leitura · Estimativas condicionais</footer></div>`;
 }
 function downloadReport(){const s=snapshot();const blob=new Blob([JSON.stringify(s,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`tda-battlefield-report-${new Date().toISOString().replace(/[:.]/g,'-')}.json`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);return s;}
+function syncLiveTurn(){
+  if(!permitted()||!canvas?.ready||!canvas.scene){tracker.sync({});return null;}
+  const scene=canvas.scene,combat=captureCombat(scene,captureMalice()).combat;
+  const tokens=(canvas.tokens?.placeables??[]).map(t=>({id:t.id,name:t.name,actorType:t.actor?.type,hidden:!!t.document.hidden,...classify(t.actor?.type,t.document.disposition,overrides.get(key(scene.id,t.id)))}));
+  return tracker.sync({scene:{id:scene.id},combat,tokens,defaultInitiativeMode:game.combats?.isDefaultInitiativeMode??null});
+}
+function handleTurnCommand(cmd,button,rendered){
+  const current=syncLiveTurn();const expected=rendered.turnState;
+  if(!current||!expected)throw Error('Nenhuma ativação individual suportada.');
+  tracker.assert(expected);
+  if(cmd==='turn-lock'){
+    const plan=planForChoice(rendered,button.dataset.choice),actor=rendered.tokens.find(t=>t.id===current.actorId);
+    if(!plan||!actor||!planAllowed(actor,current,plan))throw Error('Plano incompatível com o orçamento registrado. Atualize a análise.');
+    tracker.change(expected,'lock',{plan});
+  }else if(cmd==='turn-complete')tracker.change(expected,'complete',{index:Number(button.dataset.index)});
+  else if(cmd==='turn-record')tracker.change(expected,'record',{slot:button.dataset.slot,name:button.textContent.trim()});
+  else tracker.change(expected,cmd.slice(5));
+}
 function open(){guard();if(!app){const Base=foundry.applications.api.ApplicationV2;app=new (class extends Base{
   static DEFAULT_OPTIONS={id:'tda-battlefield-analyzer',classes:['tda-window'],window:{title:'Tactical Director — Advisor',resizable:true},position:{width:620,height:700}};
-  async _renderHTML(){const root=document.createElement('div');root.innerHTML=renderPanel(snapshot());root.addEventListener('click',ev=>{const cmd=ev.target.closest('button[data-cmd]')?.dataset.cmd;if(cmd==='tab'){const next=ev.target.closest('button[data-view]')?.dataset.view;if(['advisor','malice','sheet','diagnostics'].includes(next)){view=next;this.render({force:true});}}if(cmd==='refresh')this.render({force:true});if(cmd==='export'){try{downloadReport();}catch(e){ui.notifications.error(`TDA: ${e.message}`);}}});root.addEventListener('change',ev=>{const el=ev.target,cmd=el.dataset.cmd;if(cmd==='auto'){auto=el.checked;return;}if(cmd==='select'){selectedId=el.value;this.render({force:true});}if(cmd==='side'&&last?.scene&&selectedId){const k=key(last.scene.id,selectedId);if(el.value==='auto')overrides.delete(k);else overrides.set(k,el.value);this.render({force:true});}});return root;}
+  async _renderHTML(){const root=document.createElement('div');const rendered=snapshot();root.innerHTML=renderPanel(rendered);root.addEventListener('click',ev=>{const button=ev.target.closest('button[data-cmd]'),cmd=button?.dataset.cmd;if(cmd?.startsWith('turn-')){try{handleTurnCommand(cmd,button,rendered);}catch(e){ui.notifications.warn('TDA: '+e.message);}this.render({force:true});return;}if(cmd==='tab'){const next=ev.target.closest('button[data-view]')?.dataset.view;if(['advisor','malice','sheet','diagnostics'].includes(next)){view=next;this.render({force:true});}}if(cmd==='refresh')this.render({force:true});if(cmd==='export'){try{downloadReport();}catch(e){ui.notifications.error(`TDA: ${e.message}`);}}});root.addEventListener('change',ev=>{const el=ev.target,cmd=el.dataset.cmd;if(cmd==='auto'){auto=el.checked;return;}if(cmd==='select'){selectedId=el.value;this.render({force:true});}if(cmd==='side'&&last?.scene&&selectedId){const k=key(last.scene.id,selectedId);if(el.value==='auto')overrides.delete(k);else overrides.set(k,el.value);this.render({force:true});}});return root;}
   _replaceHTML(result,content){
-    const prev=content.querySelector('.tda-body'),scroll=prev?.scrollTop??0,oldView=prev?.dataset.view;
+    const prev=content.querySelector('.tda-body'),scroll=prev?.scrollTop??0,oldView=prev?.dataset.view,wasLocked=!!prev?.querySelector('.tda-locked');
     const stateKey=(d,i)=>d.dataset.state??`fallback:${i}:${d.querySelector('summary')?.textContent}`;
     const states=new Map([...(prev?.querySelectorAll('details')??[])].map((d,i)=>[stateKey(d,i),d.open]));
     const focused=content.contains(document.activeElement)?document.activeElement:null;
@@ -81,11 +102,20 @@ function open(){guard();if(!app){const Base=foundry.applications.api.Application
     const next=content.querySelector('.tda-body');
     if(next&&oldView===next.dataset.view){
       [...next.querySelectorAll('details')].forEach((d,i)=>{const k=stateKey(d,i);if(states.has(k))d.open=states.get(k);});
-      next.scrollTop=scroll;
+      next.scrollTop=wasLocked===!!next.querySelector('.tda-locked')?scroll:0;
     }
     if(focusCmd){const control=[...content.querySelectorAll('[data-cmd]')].find(x=>x.dataset.cmd===focusCmd&&x.dataset.view===focusView);control?.focus({preventScroll:true});}
   }
 })();}return app.render({force:true});}
 function schedule(){if(!auto||!app?.rendered||!permitted())return;clearTimeout(timer);timer=setTimeout(()=>{if(app?.rendered&&auto&&permitted())app.render({force:true}).catch(e=>console.error(`[${ID}]`,e));},250);}
 Hooks.once('init',()=>{game.keybindings.register(ID,'open',{name:'Tactical Director: Battlefield Analyzer',hint:'Open GM-only battlefield diagnostic panel.',restricted:true,editable:[{key:'KeyT',modifiers:['Alt']}],onDown:()=>{if(permitted())open().catch(e=>ui.notifications.error(`TDA: ${e.message}`));return true;}});});
-Hooks.once('ready',()=>{if(!permitted())return;const mod=game.modules.get(ID);mod.api={open,snapshot,exportReport:downloadReport,setSide:(tokenId,side)=>{guard();if(!canvas?.scene||!canvas.tokens?.get(tokenId))throw new Error('Token not found in active scene');if(!['auto','hero','enemy','neutral','unknown'].includes(side))throw new Error('Invalid side');const k=key(canvas.scene.id,tokenId);if(side==='auto')overrides.delete(k);else overrides.set(k,side);schedule();}};Hooks.on('controlToken',(token,controlled)=>{if(controlled)selectedId=token.id;schedule();});Hooks.on('canvasReady',()=>{selectedId=null;schedule();});Hooks.on('updateSetting',s=>{if(s?.key==='draw-steel.malice'||s?._source?.key==='draw-steel.malice')schedule();});for(const h of ['combatStart','combatTurn','combatTurnChange','combatRound','canvasTearDown','createToken','updateToken','deleteToken','updateActor','createItem','updateItem','deleteItem','createActiveEffect','updateActiveEffect','deleteActiveEffect','createCombat','updateCombat','deleteCombat','createCombatant','updateCombatant','deleteCombatant','createCombatantGroup','updateCombatantGroup','deleteCombatantGroup','updateScene','createWall','updateWall','deleteWall','createRegion','updateRegion','deleteRegion','createRegionBehavior','updateRegionBehavior','deleteRegionBehavior'])Hooks.on(h,schedule);log(`v${VERSION} ready. Alt+T or module API.`);});
+Hooks.once('ready',()=>{if(!permitted())return;const mod=game.modules.get(ID);mod.api={open,snapshot,exportReport:downloadReport,setSide:(tokenId,side)=>{guard();if(!canvas?.scene||!canvas.tokens?.get(tokenId))throw new Error('Token not found in active scene');if(!['auto','hero','enemy','neutral','unknown'].includes(side))throw new Error('Invalid side');const k=key(canvas.scene.id,tokenId);if(side==='auto')overrides.delete(k);else overrides.set(k,side);schedule();}};Hooks.on('controlToken',(token,controlled)=>{if(controlled)selectedId=token.id;schedule();});Hooks.on('canvasReady',()=>{selectedId=null;try{syncLiveTurn();}catch{}schedule();});
+Hooks.on('canvasTearDown',()=>tracker.sync({}));
+for(const h of ['combatTurnChange','updateCombat','deleteCombat','combatStart'])Hooks.on(h,()=>{try{syncLiveTurn();}catch{tracker.sync({});}});
+if(game.system.version==='1.2.3')Hooks.on('ds.useAbility',(item,message)=>{try{
+  const s=syncLiveTurn();if(!s||!message?.id||!item?.actor)return;
+  const token=canvas.tokens.get(s.actorId);if(!token||item.actor.uuid!==token.actor?.uuid)return;
+  if(message.speaker?.token&&message.speaker.token!==token.id)return;
+  if(!message.speaker?.token&&token.document.actorLink&&(canvas.tokens.placeables??[]).filter(t=>t.actor?.uuid===item.actor.uuid).length!==1)return;
+  tracker.observe({id:message.id,name:item.name,abilityId:item.id,slot:item.system?.type});schedule();
+}catch{}});Hooks.on('updateSetting',s=>{if(s?.key==='draw-steel.malice'||s?._source?.key==='draw-steel.malice')schedule();});for(const h of ['combatStart','combatTurn','combatTurnChange','combatRound','canvasTearDown','createToken','updateToken','deleteToken','updateActor','createItem','updateItem','deleteItem','createActiveEffect','updateActiveEffect','deleteActiveEffect','createCombat','updateCombat','deleteCombat','createCombatant','updateCombatant','deleteCombatant','createCombatantGroup','updateCombatantGroup','deleteCombatantGroup','updateScene','createWall','updateWall','deleteWall','createRegion','updateRegion','deleteRegion','createRegionBehavior','updateRegionBehavior','deleteRegionBehavior'])Hooks.on(h,schedule);log(`v${VERSION} ready. Alt+T or module API.`);});

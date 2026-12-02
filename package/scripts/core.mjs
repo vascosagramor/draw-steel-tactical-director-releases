@@ -1,8 +1,9 @@
+import {remainingBudget, candidateActions, planAllowed, consumedActions} from './turn-state.mjs';
 import {planTurn} from './action-planner.mjs';
 import {capturePreparedActor,capturePreparedAbility,evaluatePreparedAttack,candidateBudget} from './integration.mjs';
 import {powerDistribution,creatureState} from './rules.mjs';
 export const ID = 'draw-steel-tactical-director';
-export const VERSION = '0.3.2';
+export const VERSION = '0.3.3';
 export const CHARS = ['might','agility','reason','intuition','presence'];
 export const path = (o,p) => p.split('.').reduce((v,k)=>v?.[k],o);
 export const num = v => (typeof v==='number' || (typeof v==='string' && v.trim()!=='')) && Number.isFinite(Number(v)) ? Number(v) : null;
@@ -126,7 +127,7 @@ export function tacticalAdvisor(report,spatial=null){
   const c=report.combat;
   if(!c?.started||report.defaultInitiativeMode!==true){result.status='no-supported-combat';result.notes.push('Requer combate iniciado no modo de iniciativa padrão.');return result;}
   if(!report.scene?.grid?.isSquare){result.status='unsupported-grid';return result;}
-  if(c.current?.combatantId||c.turn!=null)result.notes.push('Turno em andamento: prévia condicional do monstro ativo, assumindo ações disponíveis. O histórico real não é rastreado.');
+  if(c.current?.combatantId||c.turn!=null)result.notes.push('Turno em andamento: prévia condicional do monstro ativo, assumindo ações disponíveis. O orçamento considera somente ações confirmadas no registro local.');
   const members=new Map(values(c.combatants).filter(m=>!m.sceneId||m.sceneId===report.scene.id).map(m=>[m.tokenId,m]));
   const state=t=>creatureState({actorType:t.actorType,stamina:num(t.actor?.stamina),maxStamina:num(t.actor?.maxStamina),conditions:t.actor?.status??[],defeated:members.get(t.id)?.defeated===true});
   const eligible=t=>t.actor&&members.has(t.id);
@@ -153,6 +154,7 @@ export function tacticalAdvisor(report,spatial=null){
     if(t.actor.status?.includes('surprised')){result.excluded.push({name:t.name,reason:'Surprised: confirmar elegibilidade e timing.'});continue;}
     const attackRows=active?result.activeCandidates:result.candidates;
     const before=attackRows.length;
+    const turn=active&&report.turnState?.actorId===t.id?report.turnState:null;
     for(const a of t.actor.abilities??[]){
       if(a.action!=='main'||!['melee','ranged'].includes(a.distance?.type)||!['creature','creatureObject','enemy'].includes(a.target?.type)||num(a.target?.value)!==1||a.category==='freeStrike'||a.trigger||a.rawSystem?.prerequisites?.value)continue;
       if(report.systemVersion==='1.2.3'&&(t.actor.prepared?.restrictions?.types?.includes(a.action)||t.actor.prepared?.restrictions?.dsids?.includes(a.dsid)))continue;
@@ -171,15 +173,17 @@ export function tacticalAdvisor(report,spatial=null){
         }
         if(spatialPlan?.status==='path-found')plan=spatialPlan.kind;
         else if(gap>0){if(!(speed>0))continue;const st=t.actor.status??[];const moveCost=gap*(st.includes('prone')?2:1);if(moveCost<=speed)plan=charge&&!st.includes('prone')?'charge':'advance';else if(charge&&!st.includes('prone')&&gap<=2*speed)plan='advance-charge';else continue;}
-        const budget=candidateBudget(t.actor,plan);if(budget.status==='illegal')continue;
+        const baseline=candidateBudget(t.actor,plan);
+        const budget=turn?{...remainingBudget(t,turn,candidateActions({plan})),actions:candidateActions({plan}),scope:'confirmed local action records; unrecorded actions unknown'}:baseline;
+        if(budget.status==='illegal')continue;
         const notes=[];
-        if(active)notes.push('Prévia do turno atual: confirme Main Action disponível, movimento restante, ações já usadas e timing de Malice.');
+        if(active)notes.push('Prévia do turno atual: confira ações ainda não registradas, movimento restante e timing de Malice.');
         let edge=spatialPlan?.spatialModifiers?.edges??0;const spatialBane=spatialPlan?.spatialModifiers?.banes??0;
         if(spatialPlan?.spatialModifiers?.flanking)notes.push('Edge: flanking na posição atual (API Draw Steel).');
         if(spatialPlan?.spatialModifiers?.rangedDistraction)notes.push('Bane: inimigo adjacente (API Draw Steel).');
         if(spatialPlan?.status==='path-found')notes.push('Rota no subconjunto espacial; confirme efeitos de terreno, cobertura, reações e exceções.');
         else if(spatialPlan)notes.push('Geometria não resolvida: '+spatialPlan.reason);
-        if(a.dsid==='bow'&&plan==='in-range'&&a.effects?.some(e=>/sniper.*doesn.t use a move action.*gains an edge/i.test(e.description??''))){edge+=1;notes.push('Edge condicional: não usar Move Action nesta ativação.');}
+        if(a.dsid==='bow'&&plan==='in-range'&&!consumedActions(turn).includes('move')&&a.effects?.some(e=>/sniper.*doesn.t use a move action.*gains an edge/i.test(e.description??''))){edge+=1;notes.push('Edge condicional: não usar Move Action nesta ativação.');}
         const integrated=report.systemVersion==='1.2.3'?evaluatePreparedAttack(t.actor,h.actor,a,edge,spatialBane):null;
         const estimate=integrated??(report.systemVersion==='1.2.3'?null:estimateDamage(a,edge));
         if(!estimate||estimate.expected===null){if(report.systemVersion==='1.2.3'&&!result.excluded.some(x=>x.actorId===t.id&&x.abilityId===a.id&&x.targetId===h.id))result.excluded.push({name:t.name,actorId:t.id,abilityId:a.id,targetId:h.id,reason:a.name+' → '+h.name+': cálculo preparado não suportado; sem estimativa inventada.'});continue;}
@@ -202,8 +206,8 @@ export function tacticalAdvisor(report,spatial=null){
       }
     }
     if(report.systemVersion==='1.2.3'&&spatial){
-      const plans=planTurn({actor:t,allies:enemies,heroes,members,pool,spatial,active,hasAttack:attackRows.length>before});
-      (active?result.activePlans:result.futurePlans).push(...plans);
+      const plans=planTurn({actor:t,allies:enemies,heroes,members,pool,spatial,active,turn,hasAttack:attackRows.length>before});
+      (active?result.activePlans:result.futurePlans).push(...(turn?plans.filter(p=>planAllowed(t,turn,p)):plans));
     }
   }
   const compare=(a,b)=>Number(b.scoreBasis==='conditional-net')-Number(a.scoreBasis==='conditional-net')||Number(b.spatial?.status==='path-found')-Number(a.spatial?.status==='path-found')||b.score-a.score||a.movementCost-b.movementCost||a.cost-b.cost||a.actor.localeCompare(b.actor)||a.target.localeCompare(b.target);
