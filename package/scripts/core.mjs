@@ -1,5 +1,7 @@
+import {capturePreparedActor,capturePreparedAbility,evaluatePreparedAttack,candidateBudget} from './integration.mjs';
+import {powerDistribution,creatureState} from './rules.mjs';
 export const ID = 'draw-steel-tactical-director';
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 export const CHARS = ['might','agility','reason','intuition','presence'];
 export const path = (o,p) => p.split('.').reduce((v,k)=>v?.[k],o);
 export const num = v => (typeof v==='number' || (typeof v==='string' && v.trim()!=='')) && Number.isFinite(Number(v)) ? Number(v) : null;
@@ -29,7 +31,7 @@ export function classify(actorType, disposition, override) {
 export function normalizeAbility(item) {
   const s=item.system??{}; const d=s.distance??{}; const target=s.target??{};
   const power=plain(s.power); const effects=values(s.effects).map(e=>({type:e.type??null,name:e.name??null,description:textOnly(e.description),raw:plain(e)}));
-  return {id:item.id??item._id??null,uuid:item.uuid??null,name:item.name??'?',type:item.type??null,action:s.type??null,category:s.category??null,dsid:s._dsid??null,keywords:values(s.keywords),resource:plain(s.resource),trigger:textOnly(s.trigger),distance:{type:d.type??null,primary:plain(d.primary),secondary:plain(d.secondary),tertiary:plain(d.tertiary),count:plain(d.count)},target:plain(target),power,effects,compendiumSource:item._stats?.compendiumSource??item._source?._stats?.compendiumSource??null,description:textOnly(s.description?.value??s.description??''),rawSystem:plain(s)};
+  return {id:item.id??item._id??null,uuid:item.uuid??null,name:item.name??'?',type:item.type??null,action:s.type??null,category:s.category??null,dsid:s._dsid??null,keywords:values(s.keywords),resource:plain(s.resource),trigger:textOnly(s.trigger),distance:{type:d.type??null,primary:plain(d.primary),secondary:plain(d.secondary),tertiary:plain(d.tertiary),count:plain(d.count)},target:plain(target),power,effects,compendiumSource:item._stats?.compendiumSource??item._source?._stats?.compendiumSource??null,description:textOnly(s.description?.value??s.description??''),rawSystem:plain(s),prepared:capturePreparedAbility(item)};
 }
 export function normalizeActor(actor) {
   const s=actor.system??{};
@@ -44,7 +46,7 @@ export function normalizeActor(actor) {
   const status=values(actor.statuses).filter(v=>typeof v==='string');
   const activeEffects=values(actor.effects).map(e=>({id:e.id??e._id??null,name:e.name,disabled:!!e.disabled,isSuppressed:!!e.isSuppressed,statuses:values(e.statuses),duration:plain(e.duration)}));
   const data=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,plain(v.value)]));
-  return {...data,characteristics,fieldPaths:Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.path])),movement:plain(s.movement),damage:plain(s.damage),status,activeEffects,abilities,features,warnings,rawSystem:plain(s)};
+  return {...data,characteristics,fieldPaths:Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.path])),movement:plain(s.movement),damage:plain(s.damage),status,activeEffects,abilities,features,warnings,rawSystem:plain(s),prepared:capturePreparedActor(actor)};
 }
 // Minimum Chebyshev separation of occupied square-grid cells. Adjacent = 1; overlap = 0.
 export function squareDistance(a,b) {
@@ -92,16 +94,7 @@ export function resolveMalice(actorPool,setting) {
 
 // Basic Tactical Advisor: conservative estimates, not a legality or execution engine.
 export function tierProbabilities(mod,edges=0,banes=0) {
-  if(![mod,edges,banes].every(Number.isFinite))return null;
-  const net=Math.min(2,Math.max(0,edges))-Math.min(2,Math.max(0,banes)), out=[0,0,0];
-  for(let a=1;a<=10;a++)for(let b=1;b<=10;b++){
-    const natural=a+b,total=natural+mod+(Math.abs(net)===1?2*net:0);
-    let tier=total<=11?0:total<=16?1:2;
-    if(Math.abs(net)===2)tier=Math.max(0,Math.min(2,tier+Math.sign(net)));
-    if(natural>=19)tier=2;
-    out[tier]++;
-  }
-  return out.map(x=>x/100);
+  return powerDistribution({modifier:mod,edges,banes})?.tiers??null;
 }
 export function simpleDamage(value,chr) {
   const direct=num(value);if(direct!==null)return Math.max(0,direct);
@@ -121,20 +114,22 @@ export function estimateDamage(a,extraEdge=0){
     const v=simpleDamage(t.value,chr);if(v===null)return null;tiers[i]+=v;
   }
   const probabilities=tierProbabilities(chr,(num(r.edges)??0)+extraEdge,num(r.banes)??0);
+  if(!probabilities)return null;
   return {tiers,probabilities,expected:Math.round(tiers.reduce((s,v,i)=>s+v*probabilities[i],0)*100)/100};
 }
-export function tacticalAdvisor(report){
+export function tacticalAdvisor(report,spatial=null){
   const result={status:'planning-only',candidates:[],maliceOptions:[],notes:[
     'Planejamento de próxima ativação. Confirme lado da iniciativa, ações restantes, linha de efeito, terreno e regras textuais.',
-    'Dano bruto esperado: sem imunidades, fraquezas, condições, efeitos adicionais ou ações extras de críticos. Score heurístico, não probabilidade.'
+    'Estimativas condicionais: dano líquido e perda de Stamina quando dados preparados suportados; sem cobertura/ocultação, reações ou efeitos textuais completos. Score heurístico.'
   ],excluded:[]};
   const c=report.combat;
   if(!c?.started||report.defaultInitiativeMode!==true){result.status='no-supported-combat';result.notes.push('Requer combate iniciado no modo de iniciativa padrão.');return result;}
   if(!report.scene?.grid?.isSquare){result.status='unsupported-grid';return result;}
   if(c.current?.combatantId||c.turn!=null)result.notes.push('Turno em andamento: não rastreamos orçamento de ações; sugestões apenas para ativações futuras.');
   const members=new Map(values(c.combatants).filter(m=>!m.sceneId||m.sceneId===report.scene.id).map(m=>[m.tokenId,m]));
-  const eligible=t=>t.actor&&members.has(t.id)&&!members.get(t.id).defeated&&!t.actor.status?.includes('dead')&&num(t.actor.stamina)>0;
-  const enemies=report.tokens.filter(t=>t.side==='enemy'&&eligible(t)),heroes=report.tokens.filter(t=>t.side==='hero'&&eligible(t)&&!t.hidden);
+  const state=t=>creatureState({actorType:t.actorType,stamina:num(t.actor?.stamina),maxStamina:num(t.actor?.maxStamina),conditions:t.actor?.status??[],defeated:members.get(t.id)?.defeated===true});
+  const eligible=t=>t.actor&&members.has(t.id);
+  const enemies=report.tokens.filter(t=>t.side==='enemy'&&eligible(t)&&state(t).canAct===true),heroes=report.tokens.filter(t=>t.side==='hero'&&eligible(t)&&state(t).targetable===true&&!t.hidden);
   const pool=num(report.malice?.value??c.malice),catalog=new Map();
   for(const t of enemies)for(const a of t.actor.abilities??[]){
     if(a.category!=='maliceAncestry')continue;
@@ -145,12 +140,14 @@ export function tacticalAdvisor(report){
   result.maliceOptions=[...catalog.values()].sort((a,b)=>(a.cost??Infinity)-(b.cost??Infinity));
   for(const t of enemies){
     const m=members.get(t.id);
-    if(m.active||m.id===c.current?.combatantId||!(num(m.initiative)>0)||m.groupId||t.hidden||t.actor.status?.length){
-      result.excluded.push({name:t.name,reason:'Ativo, sem ativação, grupo/squad, token oculto ou condição a avaliar manualmente.'});continue;
+    if(m.active||m.id===c.current?.combatantId||!(num(m.initiative)>0)||m.groupId||t.hidden){
+      result.excluded.push({name:t.name,reason:'Ativo, sem ativação, grupo/squad ou token oculto.'});continue;
     }
-    const speed=num(t.actor.speed);
+    const speed=num(t.actor.speed); // prepared speed: never apply Slowed twice
+    if(t.actor.status?.includes('surprised')){result.excluded.push({name:t.name,reason:'Surprised: confirmar elegibilidade e timing.'});continue;}
     for(const a of t.actor.abilities??[]){
       if(a.action!=='main'||!['melee','ranged'].includes(a.distance?.type)||!['creature','creatureObject','enemy'].includes(a.target?.type)||num(a.target?.value)!==1||a.category==='freeStrike'||a.trigger||a.rawSystem?.prerequisites?.value)continue;
+      if(report.systemVersion==='1.2.3'&&(t.actor.prepared?.restrictions?.types?.includes(a.action)||t.actor.prepared?.restrictions?.dsids?.includes(a.dsid)))continue;
       if(a.target.custom&&!(t.actor.organization==='minion'&&/per minion/i.test(a.target.custom)))continue;
       const cost=a.resource==null?0:num(a.resource),range=num(a.distance.primary);
       if(cost===null||cost<0||(cost>0&&(pool===null||pool<cost))||range===null||range<1)continue;
@@ -159,22 +156,43 @@ export function tacticalAdvisor(report){
         const distance=squareDistance(t.cells,h.cells);if(distance===null||distance<1)continue;
         const gap=Math.max(0,distance-range),charge=a.keywords?.includes('charge')&&a.distance.type==='melee';
         let plan='in-range';
-        if(gap>0){if(!(speed>0))continue;if(gap<=speed)plan='advance';else if(charge&&gap<=2*speed)plan='advance-charge';else continue;}
-        const notes=[];let edge=0;
-        if(a.dsid==='bow'&&plan==='in-range'&&a.effects?.some(e=>/sniper.*doesn.t use a move action.*gains an edge/i.test(e.description??''))){edge=1;notes.push('Edge condicional: não usar Move Action nesta ativação.');}
-        const estimate=estimateDamage(a,edge);if(!estimate)continue;
-        if(gap)notes.push('Movimento mínimo teórico; sem validação de caminho ou ocupação.');
+        let spatialPlan=null;
+        try{spatialPlan=spatial?.plan(t,h,a)??null;}catch{spatialPlan={status:'unresolved',reason:'Spatial adapter query failed.'};}
+        if(spatialPlan?.status==='no-supported-path'){
+          result.excluded.push({name:t.name,actorId:t.id,abilityId:a.id,targetId:h.id,reason:a.name+' → '+h.name+': sem caminho no subconjunto espacial suportado.',spatial:spatialPlan});continue;
+        }
+        if(spatialPlan?.status==='path-found')plan=spatialPlan.kind;
+        else if(gap>0){if(!(speed>0))continue;const st=t.actor.status??[];const moveCost=gap*(st.includes('prone')?2:1);if(moveCost<=speed)plan=charge&&!st.includes('prone')?'charge':'advance';else if(charge&&!st.includes('prone')&&gap<=2*speed)plan='advance-charge';else continue;}
+        const budget=candidateBudget(t.actor,plan);if(budget.status==='illegal')continue;
+        const notes=[];let edge=spatialPlan?.spatialModifiers?.edges??0;const spatialBane=spatialPlan?.spatialModifiers?.banes??0;
+        if(spatialPlan?.spatialModifiers?.flanking)notes.push('Edge: flanking na posição atual (API Draw Steel).');
+        if(spatialPlan?.spatialModifiers?.rangedDistraction)notes.push('Bane: inimigo adjacente (API Draw Steel).');
+        if(spatialPlan?.status==='path-found')notes.push('Rota no subconjunto espacial; confirme efeitos de terreno, cobertura, reações e exceções.');
+        else if(spatialPlan)notes.push('Geometria não resolvida: '+spatialPlan.reason);
+        if(a.dsid==='bow'&&plan==='in-range'&&a.effects?.some(e=>/sniper.*doesn.t use a move action.*gains an edge/i.test(e.description??''))){edge+=1;notes.push('Edge condicional: não usar Move Action nesta ativação.');}
+        const integrated=report.systemVersion==='1.2.3'?evaluatePreparedAttack(t.actor,h.actor,a,edge,spatialBane):null;
+        const estimate=integrated??(report.systemVersion==='1.2.3'?null:estimateDamage(a,edge));
+        if(!estimate||estimate.expected===null){if(report.systemVersion==='1.2.3'&&!result.excluded.some(x=>x.actorId===t.id&&x.abilityId===a.id&&x.targetId===h.id))result.excluded.push({name:t.name,actorId:t.id,abilityId:a.id,targetId:h.id,reason:a.name+' → '+h.name+': cálculo preparado não suportado; sem estimativa inventada.'});continue;}
+        if(!integrated)notes.push('Somente dano bruto: schema preparado ou fórmula não suportados; modificadores não resolvidos.');
+        else if(integrated.unknown.length)notes.push('Dados não resolvidos: '+integrated.unknown.join(', '));
+        if(budget.status!=='legal')notes.push('Orçamento de ações indeterminado.');
+        if(gap&&spatialPlan?.status!=='path-found')notes.push('Movimento mínimo teórico; sem validação de caminho ou ocupação.');
         if(plan==='advance-charge')notes.push('Confirmar caminho de Charge e orçamento de ambas as ações.');
         if(a.effects?.length||values(a.power?.effects).some(e=>e.type!=='damage'))notes.push('Efeitos adicionais requerem avaliação manual.');
         if(t.actor.organization==='minion')notes.push('Minion: estimativa individual, sem squad/captain.');
-        if(h.actor.status?.length)notes.push('Condições do alvo não avaliadas.');
+        if(h.actor.status?.length&&!integrated)notes.push('Condições do alvo não avaliadas.');
+        if(t.actor.status?.includes('frightened')&&gap)notes.push('Confirmar que o movimento não aproxima da fonte de medo.');
+        if(t.actor.status?.includes('bleeding')||state(t).state==='dying')notes.push('Bleeding: perda de Stamina do atacante ainda não incluída no score.');
+        if(['dying','unconscious'].includes(state(h).state))notes.push('Alvo moribundo/inconsciente: confirmar intenção do Director; priorização ainda não modelada.');
         if(cost)notes.push('Custo individual; não reserva nem consome Malice.');
-        const score=Math.round((estimate.expected-0.2*gap-0.4*cost)*100)/100;
-        result.candidates.push({actorId:t.id,actor:t.name,role:t.actor.role,abilityId:a.id,ability:a.name,targetId:h.id,target:h.name,distance,range,minimumMove:gap,plan,cost,estimate,score,notes});
+        const metric=integrated?.expectedNet??estimate.expected;
+        const movementCost=spatialPlan?.status==='path-found'?spatialPlan.totalCost:gap;
+        const score=Math.round((metric-0.2*movementCost-0.4*cost)*100)/100;
+        result.candidates.push({actorId:t.id,actor:t.name,role:t.actor.role,abilityId:a.id,ability:a.name,targetId:h.id,target:h.name,distance,range,minimumMove:gap,movementCost,spatial:spatialPlan,plan,cost,estimate,score,scoreBasis:integrated?.expectedNet!=null?'conditional-net':'gross-only',legality:{status:'conditional',budget,unresolved:[...(spatialPlan?.status==='path-found'?[]:['line-of-effect','spatial-path']),'cover-concealment','terrain-effects','opportunity-attacks','turn-timing','specific-ability-rules','action-history']},notes});
       }
     }
   }
-  result.candidates.sort((a,b)=>b.score-a.score||a.minimumMove-b.minimumMove||a.cost-b.cost||a.actor.localeCompare(b.actor)||a.target.localeCompare(b.target));
+  result.candidates.sort((a,b)=>Number(b.scoreBasis==='conditional-net')-Number(a.scoreBasis==='conditional-net')||Number(b.spatial?.status==='path-found')-Number(a.spatial?.status==='path-found')||b.score-a.score||a.movementCost-b.movementCost||a.cost-b.cost||a.actor.localeCompare(b.actor)||a.target.localeCompare(b.target));
   result.candidates=result.candidates.slice(0,30);
   return result;
 }

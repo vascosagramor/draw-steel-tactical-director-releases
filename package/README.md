@@ -1,3 +1,5 @@
-# Tactical Director Assistant — 0.2.0
+# Tactical Director Assistant — 0.3.0
 
-Experimental Basic Tactical Advisor for Foundry VTT 14 and Draw Steel. Read-only. Enable as GM and press Alt+T. Supported single-target main actions are ranked by gross expected damage, geometric movement lower bound and Malice cost. Suggestions require Director review; no actions are executed. Squads, complex effects, line of effect, terrain, action budgets and target resistances are not resolved. Diagnostic exports may contain private game data. Live advisor validation pending.
+Version 0.3.0 is an experimental GM-only read-only advisor for Foundry VTT 14 and Draw Steel system 1.2.3. Adds structured damage and potency estimates, condition-aware roll modifiers, baseline action budgets, bounded square-grid terrestrial routes for 1x1 attackers, native collision and line-of-effect queries, and experimental region cost previews. All suggestions require Director review. Larger attackers, mixed elevation, cover, concealment, damaging terrain, squad rules, future-position flanking, action history and complete ability legality are not resolved. No live Foundry validation of this version has been completed. No automatic actions. Diagnostic reports may contain private game data; review before sharing.
+
+Enable as GM in a Draw Steel world, then press Alt+T. See https://github.com/vascosagramor/draw-steel-tactical-director-releases for installation.
