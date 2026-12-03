@@ -67,3 +67,7 @@
 .tda-window .tda-turn-buttons button {width:auto;flex:1 1 auto;font-size:12px;white-space:normal;}
 .tda-window .tda-turn-state {border-top:1px solid #8886;margin-top:.6rem;padding-top:.5rem;}
 .tda-window .tda-ledger .tda-metric strong {font-size:12px;line-height:1.4;}
+
+.tda-window .tda-log-activation {border:1px solid #8888;border-radius:5px;padding:.45rem;margin:.4rem 0;}
+.tda-window .tda-log-activation summary {font-size:13px;overflow-wrap:anywhere;}
+.tda-window .tda-log-activation li {margin:.25rem 0;}

@@ -3,7 +3,7 @@ import {planTurn} from './action-planner.mjs';
 import {capturePreparedActor,capturePreparedAbility,evaluatePreparedAttack,candidateBudget} from './integration.mjs';
 import {powerDistribution,creatureState} from './rules.mjs';
 export const ID = 'draw-steel-tactical-director';
-export const VERSION = '0.3.3';
+export const VERSION = '0.3.4';
 export const CHARS = ['might','agility','reason','intuition','presence'];
 export const path = (o,p) => p.split('.').reduce((v,k)=>v?.[k],o);
 export const num = v => (typeof v==='number' || (typeof v==='string' && v.trim()!=='')) && Number.isFinite(Number(v)) ? Number(v) : null;

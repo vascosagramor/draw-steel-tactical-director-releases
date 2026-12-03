@@ -65,11 +65,16 @@ export function planAllowed(t,s,p){
   return remainingBudget(t,s,p.steps.map(stepSlot).filter(x=>countable.has(x))).status!=='illegal';
 }
 export class TurnTracker{
-  constructor(){this.state=null;this.serial=0;}
+  constructor(onEvent=()=>{}){this.state=null;this.serial=0;this.onEvent=onEvent;}
+  emit(type,data={}){if(this.state)this.onEvent(type,this.snapshot(),data);}
   sync(report){
     const a=activationIdentity(report);
-    if(!a){this.state=null;return null;}
-    if(this.state?.key!==a.key)this.state={...a,serial:++this.serial,revision:0,baseline:'unknown',timing:'unknown',events:[],observations:[],locked:null,nextLock:0};
+    if(!a||this.state?.key!==a.key){
+      if(this.state)this.emit('ACTIVATION_ENDED',{reason:a?'next-activation':'activation-no-longer-observed',finalState:this.snapshot()});
+      this.state=null;
+      if(a){this.state={...a,serial:++this.serial,revision:0,baseline:'unknown',timing:'unknown',events:[],observations:[],locked:null,nextLock:0};this.emit('ACTIVATION_STARTED',{baseline:'unknown'});}
+    }
+    if(!a)return null;
     return this.snapshot();
   }
   snapshot(){return this.state?copy(this.state):null;}
@@ -79,38 +84,42 @@ export class TurnTracker{
     return s;
   }
   change(expected,command,data={}){
-    const s=this.assert(expected),l=s.locked;
+    const s=this.assert(expected),l=s.locked;let journal=null;
     const event=(slot,name,extra={})=>{if(!slots.has(slot))throw Error('Tipo de ação inválido.');s.events.push({slot,name,...extra});if(countable.has(slot))s.timing='closed';};
     if(command==='baseline'){
       if(s.events.length||s.baseline==='confirmed'||s.timing==='closed')throw Error('Não é possível reiniciar o orçamento de uma ativação em andamento.');
-      s.baseline='confirmed';s.timing='open';
-    }else if(command==='close-timing')s.timing='closed';
+      s.baseline='confirmed';s.timing='open';journal=['BASELINE_CONFIRMED',{}];
+    }else if(command==='close-timing'){s.timing='closed';journal=['MALICE_WINDOW_CLOSED',{}];}
     else if(command==='lock'){
       if(l)throw Error('Já existe um plano fixado.');
       const p=data.plan;
       if(p?.actorId!==s.actorId||!p.steps?.length||!p.steps.every(x=>slots.has(x.slot)))throw Error('Plano incompatível com a ativação.');
-      s.locked={id:++s.nextLock,plan:copy(p),cursor:0};
+      s.locked={id:++s.nextLock,plan:copy(p),cursor:0};journal=['PLAN_SELECTED',{lockId:s.locked.id,plan:copy(p)}];
     }else if(command==='complete'){
       const step=l?.plan.steps[l.cursor];
       if(!step||data.index!==l.cursor)throw Error('Etapa não corresponde à próxima ação do roteiro.');
-      event(step.slot,step.name,{lockId:l.id,index:l.cursor,plannedCost:step.cost});l.cursor++;
+      event(step.slot,step.name,{lockId:l.id,index:l.cursor,plannedCost:step.cost});l.cursor++;journal=['STEP_CONFIRMED',{lockId:l.id,index:data.index,step:copy(step),cursor:l.cursor,total:l.plan.steps.length}];
     }else if(command==='record'){
-      event(data.slot,data.name??data.slot,{manual:true});
+      event(data.slot,data.name??data.slot,{manual:true});journal=['ACTION_RECORDED',{event:copy(s.events.at(-1))}];
     }else if(command==='undo'){
       const prev=s.events.pop();
       if(!prev)throw Error('Nenhum registro para desfazer.');
       if(l&&prev.lockId===l.id)l.cursor=prev.index;
+      journal=['RECORD_UNDONE',{event:copy(prev),cursor:l?.cursor??null}];
       // Undoing a record is not evidence that the native start-of-turn window reopened.
     }else if(command==='abandon'){
       if(!l)throw Error('Nenhum plano fixado.');
-      s.locked=null;
+      journal=[l.cursor===l.plan.steps.length?'PLAN_RELEASED':'PLAN_ABANDONED',{lockId:l.id,cursor:l.cursor,total:l.plan.steps.length,title:l.plan.title}];s.locked=null;
     }else throw Error('Comando de turno desconhecido.');
-    s.revision++;return this.snapshot();
+    s.revision++;if(journal)this.emit(...journal);
+    if(command==='complete'&&l.cursor===l.plan.steps.length)this.emit('PLAN_COMPLETED',{lockId:l.id,title:l.plan.title,total:l.plan.steps.length});
+    return this.snapshot();
   }
   observe({id,name,abilityId,slot}){
     const s=this.state;
     if(!s||!id||s.observations.some(x=>x.id===id))return;
     s.observations.push({id,name,abilityId,slot});s.observations=s.observations.slice(-20);
+    this.emit('ABILITY_OBSERVED',{id,name,abilityId,slot,confirmed:false});
     // Do not mark actions spent solely because a chat message was created.
   }
 }

@@ -1,10 +1,12 @@
+import {CombatMemory} from './combat-memory.mjs';
 import {TurnTracker,planForChoice,planAllowed,lockedChecks} from './turn-state.mjs';
-import {tabBar,advisorHTML,maliceHTML,diagnosticsHTML} from './advisor-ui.mjs';
+import {tabBar,advisorHTML,maliceHTML,diagnosticsHTML,combatLogHTML} from './advisor-ui.mjs';
 import {createSpatialPlanner} from './spatial.mjs';
 import {createFoundrySpatialOracle} from './spatial-foundry.mjs';
 import {ID, VERSION, num, plain, values, classify, normalizeActor, pairDistance, pick, documentId, chooseCombat, resolveMalice, tacticalAdvisor} from './core.mjs';
 let app=null, timer=null, selectedId=null, auto=true, view='advisor', last=null, overrides=new Map();
-const tracker=new TurnTracker();
+const memory=new CombatMemory();
+const tracker=new TurnTracker((type,state,data)=>{try{memory.turnEvent(type,state,data);}catch{memory.errors++;}});
 const log=(...args)=>console.log(`[${ID}]`,...args);
 const permitted=()=>game.user?.isGM && game.system?.id==='draw-steel';
 const guard=()=>{if(!permitted()) throw new Error('TDA requires a GM in a Draw Steel world.');};
@@ -38,8 +40,8 @@ function captureCombat(scene,malice){
 }
 function snapshot(){
   guard();const start=performance.now();const scene=canvas?.scene,grid=canvas?.grid;
-  const base={reportVersion:8,moduleVersion:VERSION,generatedAt:new Date().toISOString(),foundryVersion:game.version,systemVersion:game.system.version,scene:null,combat:null,combatDiagnostics:null,malice:null,defaultInitiativeMode:null,tokens:[],errors:[],selectedId:null,distances:[],warnings:[]};
-  if(!canvas?.ready||!scene){tracker.sync(base);base.warnings.push('Canvas not ready or no active scene.');return base;}
+  const base={reportVersion:9,moduleVersion:VERSION,generatedAt:new Date().toISOString(),foundryVersion:game.version,systemVersion:game.system.version,scene:null,combat:null,combatDiagnostics:null,malice:null,defaultInitiativeMode:null,tokens:[],errors:[],selectedId:null,distances:[],warnings:[]};
+  if(!canvas?.ready||!scene){memory.sync(base,tracker,'snapshot');base.combatMemory=memory.snapshot();base.warnings.push('Canvas not ready or no active scene.');return base;}
   base.scene={id:scene.id,name:scene.name,grid:{type:scene.grid?.type,size:grid?.size??null,distance:grid?.distance??null,units:scene.grid?.units??null,isSquare:!!grid?.isSquare},walls:values(scene.walls).map(w=>({id:w.id,c:plain(w.c),move:w.move,sight:w.sight,door:w.door,ds:w.ds})),regions:values(scene.regions).map(r=>({id:r.id,name:r.name,shapes:plain(r.shapes),behaviors:values(r.behaviors).map(b=>({type:b.type,system:plain(b.system),disabled:b.disabled}))})),levels:values(scene.levels).map(l=>({id:l.id,name:l.name}))};
   try{base.malice=captureMalice();base.defaultInitiativeMode=game.combats?.isDefaultInitiativeMode??null;const result=captureCombat(scene,base.malice);base.combat=result.combat;base.combatDiagnostics=result.diagnostics;if(!base.combat)base.warnings.push('Combat not selected: '+result.diagnostics.reason);}catch(e){base.errors.push({scope:'combat',message:String(e)});}
   for(const t of canvas.tokens?.placeables??[]){try{base.tokens.push(captureToken(t,scene,grid));}catch(e){base.errors.push({scope:'token',id:t.id,name:t.name,message:String(e)});}}
@@ -50,7 +52,7 @@ function snapshot(){
   if(selected)base.distances=base.tokens.filter(t=>t.id!==selectedId).map(t=>pairDistance(selected,t,grid)).sort((a,b)=>(a.value??Infinity)-(b.value??Infinity));
   base.warnings.push('Distances are planar, not movement costs or legal attack ranges. Spatial paths are experimental and conditional; cover, concealment, damaging terrain, mixed elevation and unsupported footprints need GM review.','Sides are inferred from token disposition; use manual override for exceptions.','Unknown fields remain null. Raw system data is included for debugging.');
   if(base.malice?.value==null)base.warnings.push('Malice field not resolved; inspect report.');
-  base.turnState=tracker.sync(base);base.lockedChecks=lockedChecks(base,base.turnState);
+  base.turnState=memory.sync(base,tracker,'snapshot');base.lockedChecks=lockedChecks(base,base.turnState);memory.warnings(base.turnState,base.lockedChecks);base.combatMemory=memory.snapshot();
   try{const spatial=game.system.version==='1.2.3'?createSpatialPlanner(base,createFoundrySpatialOracle(base,canvas,CONFIG)):null;base.advisor=tacticalAdvisor(base,spatial);base.spatialDiagnostics=spatial?.diagnostics()??null;}catch(e){base.errors.push({scope:'advisor',message:String(e)});}
   base.elapsedMs=Math.round((performance.now()-start)*100)/100;last=base;return base;
 }
@@ -66,19 +68,26 @@ function renderPanel(s){
   const stats=a?`<div class="tda-stats">${[['Stamina',`${show(a.stamina)} / ${show(a.maxStamina)}`],['Temp',a.temporary],['Speed',a.speed],['Stability',a.stability],['Role',a.role],['Organization',a.organization],['Level',a.level],['EV',a.ev],['Free Strike',a.freeStrike]].map(([k,v])=>`<div><small>${k}</small><b>${e(v)}</b></div>`).join('')}</div><div class="tda-chars">${Object.entries(a.characteristics).map(([k,v])=>`<span>${esc(k.slice(0,3).toUpperCase())} <b>${e(v)}</b></span>`).join('')}</div><p>Condições: ${e(a.status.join(', ')||'Nenhum status registrado')} · Efeitos ativos: ${e(a.activeEffects.filter(x=>!x.disabled&&!x.isSuppressed).map(x=>x.name).join(', ')||'—')}</p>${a.warnings.length?`<p class="tda-warn">${a.warnings.map(e).join(' · ')}</p>`:''}`:'<p>Actor não disponível.</p>';
   const sheet=`<label>Token em análise<select data-cmd="select">${opts||'<option>Sem tokens</option>'}</select></label>${t?`<div class="tda-actions"><label>Facção <select data-cmd="side">${[['auto','Automática'],['hero','Heróis / aliados'],['enemy','Inimigos'],['neutral','Neutros'],['unknown','Indefinidos']].map(([k,v])=>`<option value="${k}" ${(overrides.get(key(s.scene.id,t.id))??'auto')===k?'selected':''}>${v}</option>`).join('')}</select></label><small>${e(t.source)} · ${e(t.actorType)} · ${t.hidden?'Oculto':'Visível'}</small></div>${stats}<details data-state="sheet-distances"><summary><b>Distâncias a partir de ${e(t.name)}</b></summary><table><thead><tr><th>Token</th><th>Facção</th><th>Squares</th><th>Δ elev.</th></tr></thead><tbody>${s.distances.map(d=>`<tr><td>${e(d.name)}</td><td>${e(sideLabel(d.side))}</td><td title="${e(d.method)}">${e(d.value==null?null:Math.round(d.value*100)/100)}${d.method.includes('approximate')?'*':''}</td><td>${e(d.elevationDelta)}${d.levelMismatch?' ⚠':''}</td></tr>`).join('')||'<tr><td colspan="4">Sem outros tokens</td></tr>'}</tbody></table><small>* Aproximação centro a centro. Não é custo de movimento.</small></details><details data-state="sheet-abilities"><summary><b>Abilities (${a?.abilities.length??0})</b></summary>${a?.abilities.map(abilityHTML).join('')||'<p>Nenhuma habilidade encontrada.</p>'}</details><details data-state="sheet-traits"><summary><b>Outros Items / Traits (${a?.features.length??0})</b></summary>${a?.features.map(f=>`<details><summary>${e(f.name)} · ${e(f.type)}</summary><p>${e(f.description)}</p></details>`).join('')||''}</details>`:''}`;
   const activeNames=(s.advisor?.activeEnemies??[]).map(x=>x.name).join(' · ');
-  const content=view==='malice'?maliceHTML(s):view==='sheet'?sheet:view==='diagnostics'?diagnosticsHTML(s):advisorHTML(s);
+  const content=view==='malice'?maliceHTML(s):view==='sheet'?sheet:view==='diagnostics'?diagnosticsHTML(s):view==='log'?combatLogHTML(s):advisorHTML(s);
   return `<div class="tda-shell"><header class="tda-toolbar"><div class="tda-actions"><button type="button" data-cmd="refresh" title="Atualizar análise"><i class="fa-solid fa-rotate"></i> Atualizar</button><button type="button" data-cmd="export"><i class="fa-solid fa-download"></i> Exportar JSON</button><label title="Atualização automática"><input type="checkbox" data-cmd="auto" ${auto?'checked':''}> Auto</label></div>
   <div class="tda-context"><span><b>Round ${e(c?.round)}</b></span><span>Malice <b>${e(s.malice?.value)}</b></span><span>${e(s.elapsedMs)} ms</span></div><p class="tda-active-label">${activeNames?'Ativo: '+e(activeNames):'Sem monstro ativo identificado'}</p>${tabBar(view,s)}</header><div class="tda-body" data-view="${view}">${content}</div><footer class="tda-footer">v${VERSION} · Somente leitura · Estimativas condicionais</footer></div>`;
 }
 function downloadReport(){const s=snapshot();const blob=new Blob([JSON.stringify(s,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`tda-battlefield-report-${new Date().toISOString().replace(/[:.]/g,'-')}.json`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);return s;}
-function syncLiveTurn(){
-  if(!permitted()||!canvas?.ready||!canvas.scene){tracker.sync({});return null;}
-  const scene=canvas.scene,combat=captureCombat(scene,captureMalice()).combat;
-  const tokens=(canvas.tokens?.placeables??[]).map(t=>({id:t.id,name:t.name,actorType:t.actor?.type,hidden:!!t.document.hidden,...classify(t.actor?.type,t.document.disposition,overrides.get(key(scene.id,t.id)))}));
-  return tracker.sync({scene:{id:scene.id},combat,tokens,defaultInitiativeMode:game.combats?.isDefaultInitiativeMode??null});
+function syncLiveTurn(source='live'){
+  if(!permitted())return null;
+  if(!canvas?.ready||!canvas.scene)return memory.sync({memoryReason:'canvas-unavailable'},tracker,source);
+  const scene=canvas.scene,malice=captureMalice(),combat=captureCombat(scene,malice).combat;
+  // Compact native sampling only. Never run the tactical search or normalize all Items here.
+  const tokens=[],errors=[];
+  for(const t of canvas.tokens?.placeables??[]){try{
+    const d=t.document,a=t.actor??d.actor;
+    tokens.push({id:t.id,name:t.name,actorType:a?.type,hidden:!!d.hidden,...classify(a?.type,d.disposition,overrides.get(key(scene.id,t.id))),x:d.x,y:d.y,elevation:num(d.elevation),levelId:d.level?.id??(typeof d.level==='string'?d.level:null)??d.levelId??null,cells:tokenCells(t,canvas.grid),actor:a?{stamina:pick(a.system??{},['stamina.value','attributes.stamina.value'],num).value,temporary:pick(a.system??{},['stamina.temporary','stamina.temp'],num).value,speed:pick(a.system??{},['movement.value','movement.speed','speed.value','speed'],num).value,status:values(a.statuses).filter(v=>typeof v==='string')}:null});
+  }catch{errors.push({scope:'token'});}}
+  return memory.sync({scene:{id:scene.id,name:scene.name},combat,malice,tokens,errors,defaultInitiativeMode:game.combats?.isDefaultInitiativeMode??null},tracker,source);
 }
+function sampleMemory(source){try{return syncLiveTurn(source);}catch(e){memory.errors++;console.warn('TDA combat memory:',e);return null;}}
 function handleTurnCommand(cmd,button,rendered){
-  const current=syncLiveTurn();const expected=rendered.turnState;
+  const current=syncLiveTurn('director-command');const expected=rendered.turnState;
   if(!current||!expected)throw Error('Nenhuma ativação individual suportada.');
   tracker.assert(expected);
   if(cmd==='turn-lock'){
@@ -91,7 +100,7 @@ function handleTurnCommand(cmd,button,rendered){
 }
 function open(){guard();if(!app){const Base=foundry.applications.api.ApplicationV2;app=new (class extends Base{
   static DEFAULT_OPTIONS={id:'tda-battlefield-analyzer',classes:['tda-window'],window:{title:'Tactical Director — Advisor',resizable:true},position:{width:620,height:700}};
-  async _renderHTML(){const root=document.createElement('div');const rendered=snapshot();root.innerHTML=renderPanel(rendered);root.addEventListener('click',ev=>{const button=ev.target.closest('button[data-cmd]'),cmd=button?.dataset.cmd;if(cmd?.startsWith('turn-')){try{handleTurnCommand(cmd,button,rendered);}catch(e){ui.notifications.warn('TDA: '+e.message);}this.render({force:true});return;}if(cmd==='tab'){const next=ev.target.closest('button[data-view]')?.dataset.view;if(['advisor','malice','sheet','diagnostics'].includes(next)){view=next;this.render({force:true});}}if(cmd==='refresh')this.render({force:true});if(cmd==='export'){try{downloadReport();}catch(e){ui.notifications.error(`TDA: ${e.message}`);}}});root.addEventListener('change',ev=>{const el=ev.target,cmd=el.dataset.cmd;if(cmd==='auto'){auto=el.checked;return;}if(cmd==='select'){selectedId=el.value;this.render({force:true});}if(cmd==='side'&&last?.scene&&selectedId){const k=key(last.scene.id,selectedId);if(el.value==='auto')overrides.delete(k);else overrides.set(k,el.value);this.render({force:true});}});return root;}
+  async _renderHTML(){const root=document.createElement('div');const rendered=snapshot();root.innerHTML=renderPanel(rendered);root.addEventListener('click',ev=>{const button=ev.target.closest('button[data-cmd]'),cmd=button?.dataset.cmd;if(cmd?.startsWith('turn-')){try{handleTurnCommand(cmd,button,rendered);}catch(e){ui.notifications.warn('TDA: '+e.message);}this.render({force:true});return;}if(cmd==='tab'){const next=ev.target.closest('button[data-view]')?.dataset.view;if(['advisor','malice','sheet','log','diagnostics'].includes(next)){view=next;this.render({force:true});}}if(cmd==='refresh')this.render({force:true});if(cmd==='export'){try{downloadReport();}catch(e){ui.notifications.error(`TDA: ${e.message}`);}}});root.addEventListener('change',ev=>{const el=ev.target,cmd=el.dataset.cmd;if(cmd==='auto'){auto=el.checked;return;}if(cmd==='select'){selectedId=el.value;this.render({force:true});}if(cmd==='side'&&last?.scene&&selectedId){const k=key(last.scene.id,selectedId);if(el.value==='auto')overrides.delete(k);else overrides.set(k,el.value);this.render({force:true});}});return root;}
   _replaceHTML(result,content){
     const prev=content.querySelector('.tda-body'),scroll=prev?.scrollTop??0,oldView=prev?.dataset.view,wasLocked=!!prev?.querySelector('.tda-locked');
     const stateKey=(d,i)=>d.dataset.state??`fallback:${i}:${d.querySelector('summary')?.textContent}`;
@@ -109,13 +118,14 @@ function open(){guard();if(!app){const Base=foundry.applications.api.Application
 })();}return app.render({force:true});}
 function schedule(){if(!auto||!app?.rendered||!permitted())return;clearTimeout(timer);timer=setTimeout(()=>{if(app?.rendered&&auto&&permitted())app.render({force:true}).catch(e=>console.error(`[${ID}]`,e));},250);}
 Hooks.once('init',()=>{game.keybindings.register(ID,'open',{name:'Tactical Director: Battlefield Analyzer',hint:'Open GM-only battlefield diagnostic panel.',restricted:true,editable:[{key:'KeyT',modifiers:['Alt']}],onDown:()=>{if(permitted())open().catch(e=>ui.notifications.error(`TDA: ${e.message}`));return true;}});});
-Hooks.once('ready',()=>{if(!permitted())return;const mod=game.modules.get(ID);mod.api={open,snapshot,exportReport:downloadReport,setSide:(tokenId,side)=>{guard();if(!canvas?.scene||!canvas.tokens?.get(tokenId))throw new Error('Token not found in active scene');if(!['auto','hero','enemy','neutral','unknown'].includes(side))throw new Error('Invalid side');const k=key(canvas.scene.id,tokenId);if(side==='auto')overrides.delete(k);else overrides.set(k,side);schedule();}};Hooks.on('controlToken',(token,controlled)=>{if(controlled)selectedId=token.id;schedule();});Hooks.on('canvasReady',()=>{selectedId=null;try{syncLiveTurn();}catch{}schedule();});
-Hooks.on('canvasTearDown',()=>tracker.sync({}));
-for(const h of ['combatTurnChange','updateCombat','deleteCombat','combatStart'])Hooks.on(h,()=>{try{syncLiveTurn();}catch{tracker.sync({});}});
+Hooks.once('ready',()=>{if(!permitted())return;const mod=game.modules.get(ID);mod.api={open,snapshot,exportReport:downloadReport,setSide:(tokenId,side)=>{guard();if(!canvas?.scene||!canvas.tokens?.get(tokenId))throw new Error('Token not found in active scene');if(!['auto','hero','enemy','neutral','unknown'].includes(side))throw new Error('Invalid side');const k=key(canvas.scene.id,tokenId);if(side==='auto')overrides.delete(k);else overrides.set(k,side);schedule();}};Hooks.on('controlToken',(token,controlled)=>{if(controlled)selectedId=token.id;schedule();});Hooks.on('canvasReady',()=>{selectedId=null;sampleMemory('canvasReady');schedule();});
+Hooks.on('canvasTearDown',()=>{if(permitted())memory.sync({memoryReason:'canvas-teardown'},tracker,'canvasTearDown');});
+// Journal remains active even with the Advisor closed or Auto disabled.
+for(const h of ['combatTurnChange','combatTurn','combatRound','updateCombat','deleteCombat','combatStart','createCombat','createCombatant','updateCombatant','deleteCombatant','createToken','updateToken','deleteToken','updateActor','createActiveEffect','updateActiveEffect','deleteActiveEffect'])Hooks.on(h,()=>sampleMemory(h));
 if(game.system.version==='1.2.3')Hooks.on('ds.useAbility',(item,message)=>{try{
-  const s=syncLiveTurn();if(!s||!message?.id||!item?.actor)return;
+  const s=syncLiveTurn('ds.useAbility');if(!s||!message?.id||!item?.actor)return;
   const token=canvas.tokens.get(s.actorId);if(!token||item.actor.uuid!==token.actor?.uuid)return;
   if(message.speaker?.token&&message.speaker.token!==token.id)return;
   if(!message.speaker?.token&&token.document.actorLink&&(canvas.tokens.placeables??[]).filter(t=>t.actor?.uuid===item.actor.uuid).length!==1)return;
   tracker.observe({id:message.id,name:item.name,abilityId:item.id,slot:item.system?.type});schedule();
-}catch{}});Hooks.on('updateSetting',s=>{if(s?.key==='draw-steel.malice'||s?._source?.key==='draw-steel.malice')schedule();});for(const h of ['combatStart','combatTurn','combatTurnChange','combatRound','canvasTearDown','createToken','updateToken','deleteToken','updateActor','createItem','updateItem','deleteItem','createActiveEffect','updateActiveEffect','deleteActiveEffect','createCombat','updateCombat','deleteCombat','createCombatant','updateCombatant','deleteCombatant','createCombatantGroup','updateCombatantGroup','deleteCombatantGroup','updateScene','createWall','updateWall','deleteWall','createRegion','updateRegion','deleteRegion','createRegionBehavior','updateRegionBehavior','deleteRegionBehavior'])Hooks.on(h,schedule);log(`v${VERSION} ready. Alt+T or module API.`);});
+}catch{}});Hooks.on('updateSetting',s=>{if(s?.key==='draw-steel.malice'||s?._source?.key==='draw-steel.malice'){sampleMemory('updateSetting:malice');schedule();}});for(const h of ['combatStart','combatTurn','combatTurnChange','combatRound','canvasTearDown','createToken','updateToken','deleteToken','updateActor','createItem','updateItem','deleteItem','createActiveEffect','updateActiveEffect','deleteActiveEffect','createCombat','updateCombat','deleteCombat','createCombatant','updateCombatant','deleteCombatant','createCombatantGroup','updateCombatantGroup','deleteCombatantGroup','updateScene','createWall','updateWall','deleteWall','createRegion','updateRegion','deleteRegion','createRegionBehavior','updateRegionBehavior','deleteRegionBehavior'])Hooks.on(h,schedule);sampleMemory('ready');log(`v${VERSION} ready. Alt+T or module API.`);});

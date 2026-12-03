@@ -6,14 +6,14 @@ const pct=v=>Number.isFinite(v)?fmt(v*100)+'%':'—';
 const planNames={'in-range':'Atacar da posição atual','advance':'Advance + ataque','charge':'Charge','advance-charge':'Advance + Charge'};
 const spatialNames={'path-found':'Rota encontrada','no-supported-path':'Sem rota no subconjunto','unsupported':'Geometria não suportada','unresolved':'Geometria indeterminada','search-limited':'Limite de busca'};
 const pendingNames={'line-of-effect':'Line of Effect','spatial-path':'Caminho','cover-concealment':'Cover / Concealment','terrain-effects':'Efeitos de terreno','opportunity-attacks':'Opportunity Attacks','turn-timing':'Timing','specific-ability-rules':'Efeitos específicos','action-history':'Ações já consumidas'};
-const tabs=[['advisor','Advisor'],['malice','Malice'],['sheet','Ficha'],['diagnostics','Diagnóstico']];
+const tabs=[['advisor','Advisor'],['malice','Malice'],['sheet','Ficha'],['log','Log'],['diagnostics','Diagnóstico']];
 const cell=p=>p&&Number.isInteger(p.i)&&Number.isInteger(p.j)?'('+p.i+', '+p.j+')':'—';
 const path=p=>Array.isArray(p)&&p.length?p.map(cell).join(' → '):'—';
 const choose=(p,type)=>'<button class="tda-follow" type="button" data-cmd="turn-lock" data-choice="'+esc(optionKey(p,type))+'">Seguir este plano</button>';
 const metric=(name,value)=>'<div class="tda-metric"><span>'+esc(name)+'</span><strong>'+esc(value)+'</strong></div>';
 const list=items=>items.length?'<ul class="tda-note-list">'+items.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':'';
 export function tabBar(view,s){
-  const counts={advisor:(s.advisor?.candidates?.length??0)+(s.advisor?.activeCandidates?.length??0)+(s.advisor?.activePlans?.length??0)+(s.advisor?.futurePlans?.length??0),malice:s.advisor?.maliceOptions?.length??0,diagnostics:s.errors?.length??0};
+  const counts={advisor:(s.advisor?.candidates?.length??0)+(s.advisor?.activeCandidates?.length??0)+(s.advisor?.activePlans?.length??0)+(s.advisor?.futurePlans?.length??0),malice:s.advisor?.maliceOptions?.length??0,log:s.combatMemory?.sessions?.reduce((n,x)=>n+x.events.filter(e=>e.type==='ACTIVATION_STARTED').length,0)??0,diagnostics:s.errors?.length??0};
   return '<nav class="tda-tabs" aria-label="Painéis do Tactical Director">'+tabs.map(([id,label])=>'<button type="button" data-cmd="tab" data-view="'+id+'" aria-pressed="'+(id===view)+'" class="'+(id===view?'is-active':'')+'">'+label+(id==='sheet'?'':' <span>'+counts[id]+'</span>')+'</button>').join('')+'</nav>';
 }
 export function candidateHTML(c,{primary=false,active=false,selectable=false}={}){
@@ -118,4 +118,54 @@ export function diagnosticsHTML(s){
     '<h3>Erros ('+(s.errors?.length??0)+')</h3>'+list((s.errors??[]).map(x=>x.scope+': '+x.message))+
     '<h3>Exclusões ('+(a?.excluded?.length??0)+')</h3>'+list((a?.excluded??[]).map(x=>x.name+': '+x.reason))+
     '<h3>Avisos</h3>'+list([...(s.warnings??[]),...(a?.notes??[])])+'</section>';
+}
+
+const eventLabels={SESSION_OPENED:'Sessão observada',SESSION_CLOSED:'Escopo encerrado',ACTIVATION_STARTED:'Ativação observada',ACTIVATION_ENDED:'Ativação deixou de ser atual',BASELINE_CONFIRMED:'Início confirmado',MALICE_WINDOW_CLOSED:'Janela de Malice encerrada',PLAN_SELECTED:'Plano escolhido',STEP_CONFIRMED:'Etapa confirmada',PLAN_COMPLETED:'Plano concluído',PLAN_ABANDONED:'Plano abandonado',PLAN_RELEASED:'Roteiro liberado',ACTION_RECORDED:'Ação registrada',RECORD_UNDONE:'Registro desfeito',ABILITY_OBSERVED:'Habilidade observada (não confirmada)',PLAN_WARNING:'Advertência',PLAN_WARNING_CLEARED:'Advertências removidas',MALICE_CHANGED:'Malice observada',POSITION_CHANGED:'Posição observada',STAMINA_CHANGED:'Stamina observada',ACTOR_STATE_CHANGED:'Condições/Speed observadas',TOKEN_OBSERVED:'Token observado',TOKEN_NO_LONGER_OBSERVED:'Token deixou de ser observado'};
+const signed=n=>Number.isFinite(n)?(n>0?'+':'')+fmt(n):'—';
+function logDetail(e){
+  switch(e.type){
+    case 'PLAN_SELECTED':return (e.plan?.title??'Plano')+' · '+fmt(e.plan?.cost)+' Malice planejada · dano estimado '+fmt(e.plan?.directDamage);
+    case 'STEP_CONFIRMED':return e.step?.name+' ('+e.cursor+'/'+e.total+')';
+    case 'PLAN_COMPLETED':case 'PLAN_ABANDONED':case 'PLAN_RELEASED':return e.title??'';
+    case 'ABILITY_OBSERVED':return e.name??'';
+    case 'ACTION_RECORDED':case 'RECORD_UNDONE':return e.event?.name??'';
+    case 'MALICE_CHANGED':return fmt(e.before)+' → '+fmt(e.after)+' ('+signed(e.delta)+')';
+    case 'POSITION_CHANGED':return e.name+' · '+(e.before?.cells?.length?path(e.before.cells):'—')+' → '+(e.after?.cells?.length?path(e.after.cells):'—');
+    case 'STAMINA_CHANGED':return e.name+' · '+fmt(e.before?.stamina)+' → '+fmt(e.after?.stamina)+' ('+signed(e.delta)+') · Temp '+fmt(e.before?.temporary)+' → '+fmt(e.after?.temporary);
+    case 'ACTOR_STATE_CHANGED':return e.name+' · Speed '+fmt(e.before?.speed)+' → '+fmt(e.after?.speed)+' · '+(e.after?.conditions?.join(', ')||'—');
+    case 'PLAN_WARNING':return (e.messages??[]).join(' · ');
+    case 'SESSION_CLOSED':case 'ACTIVATION_ENDED':return e.reason??'';
+    default:return e.name??'';
+  }
+}
+function eventRow(e){
+  return '<li><b>'+esc(eventLabels[e.type]??e.type)+'</b> · '+esc(logDetail(e))+(e.causality==='unassigned'?' <small>(sem atribuição causal)</small>':'')+'<small> #'+esc(e.seq)+'</small></li>';
+}
+function activationCard(serial,events,current,session){
+  const a=events[0]?.activation,final=events.findLast(e=>e.type==='ACTIVATION_ENDED')?.finalState,live=current?.serial===serial?current:null;
+  const state=live??final,plans=events.filter(e=>e.type==='PLAN_SELECTED');
+  const first=events.find(e=>e.type==='ACTIVATION_STARTED')?.observedBoundary,last=live?session.latest:events.findLast(e=>e.type==='ACTIVATION_ENDED')?.observedBoundary;
+  const confirmed=state?.events?.length??null,locked=state?.locked;
+  const status=live?'Atual':final?'Encerrada no registro':'Registro parcial';
+  return '<details class="tda-log-activation" data-state="log-'+session.id+'-'+serial+'"><summary><b>Round '+esc(a?.round)+' · '+esc(a?.name)+' — '+status+'</b></summary>'+
+    '<p>Planos escolhidos: '+plans.length+' · Ações confirmadas no registro: '+fmt(confirmed)+'</p><p>Malice observada na ativação: '+fmt(first?.malice)+' → '+fmt(last?.malice)+'</p>'+
+    (locked?'<p>Último roteiro: '+esc(locked.plan?.title)+' · '+esc(locked.cursor)+'/'+esc(locked.plan?.steps?.length)+' etapas</p>':'')+
+    (plans.length?'<p>Roteiros: '+esc(plans.map(e=>e.plan?.title).join(' → '))+'</p>':'')+
+    '<ol class="tda-note-list">'+events.slice(-60).map(eventRow).join('')+'</ol>'+(events.length>60?'<p>Eventos anteriores disponíveis no JSON.</p>':'')+'</details>';
+}
+export function combatLogHTML(s){
+  const m=s.combatMemory;
+  if(!m?.sessions?.length)return '<section class="tda-section"><h2>Combat Log</h2><p class="tda-empty">Nenhum combate observado nesta sessão.</p></section>';
+  const sections=[...m.sessions].reverse().map(session=>{
+    const groups=new Map(),ungrouped=[];
+    for(const e of session.events){if(e.activation){const k=e.activation.serial;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(e);}else ungrouped.push(e);}
+    const current=session.id===m.activeSessionId?s.turnState:null;
+    const activations=[...groups.entries()].reverse();
+    return '<section class="tda-section"><h3>'+esc(session.sceneName??session.sceneId)+' · '+(session.id===m.activeSessionId?'Sessão atual':'Segmento anterior')+'</h3>'+
+      '<div class="tda-metrics">'+metric('Malice inicial observada',fmt(session.initial?.malice))+metric('Última Malice observada',fmt(session.latest?.malice))+'</div>'+
+      '<p>'+session.events.length+' eventos retidos · '+session.droppedEvents+' descartados pelo limite'+(session.latest?.partial?' · Amostragem parcial':'')+'</p>'+
+      activations.slice(0,20).map(([serial,events])=>activationCard(serial,events,current,session)).join('')+(activations.length>20?'<p>Mais ativações no JSON.</p>':'')+
+      '<details data-state="log-combat-'+session.id+'"><summary>Alterações gerais / entre ativações ('+ungrouped.length+')</summary><ol class="tda-note-list">'+ungrouped.slice(-60).map(eventRow).join('')+'</ol>'+(ungrouped.length>60?'<p>Eventos anteriores disponíveis no JSON.</p>':'')+'</details></section>';
+  }).join('');
+  return '<section class="tda-section"><h2>Combat Log</h2><p class="tda-callout">Memória local da sessão. Alterações de Stamina, posição e Malice são observações, não prova de autoria ou de ação consumida. Histórico anterior à primeira amostragem é desconhecido. Recarregar o navegador apaga a memória.</p><p>Segmentos descartados: '+fmt(m.droppedSessions)+' · Erros de captura: '+fmt(m.errors)+'</p></section>'+sections;
 }
