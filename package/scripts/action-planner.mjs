@@ -1,6 +1,7 @@
 // Conditional turn-plan preview. H267/274/275, M4/160/163.
 // Explicit handlers for official goblin features, not general text interpretation.
 import {checkTurnBudget,resolveDamage,applyDamageToStamina} from './rules.mjs';
+import {remainingBudget} from './turn-state.mjs';
 import {evaluatePreparedAttack} from './integration.mjs';
 const finite=Number.isFinite;
 const dist=(a,b)=>a.cells?.length&&b.cells?.length?Math.min(...a.cells.flatMap(p=>b.cells.map(q=>Math.max(Math.abs(p.i-q.i),Math.abs(p.j-q.j))))):Infinity;
@@ -37,7 +38,7 @@ export function planTurn({actor:t,allies,heroes,members,pool,spatial,active,turn
   const optional=reck?.effects?.find(e=>e.type==='spend')?.raw?.resource?.value;
   const buff=(paid)=>step('Get Reckless!','Maneuver',paid?optional:0,paid?'Edge nos strikes dos aliados, sem Edge contra eles.':'Edge nos strikes dos aliados; strikes contra eles também recebem Edge.');
   const noteBuff='Até o início do próximo turno do Underboss; ativações restantes são apenas um indicador de benefício. Efeito não aplicado automaticamente.';
-  const canBuff=benefits.length>0&&budget(t,['maneuver']).status==='legal';
+  const canBuff=benefits.length>0&&budget(t,['maneuver']).status==='legal'&&(!turn||remainingBudget(t,turn,['maneuver']).status==='legal');
   const paid=optional===2&&finite(pool)&&pool>=2;
   // A hypothetical speed boost is only evaluated for a known goblin with no conflicting
   // speed condition and no active effects (which might already contain the bonus).
@@ -50,7 +51,7 @@ export function planTurn({actor:t,allies,heroes,members,pool,spatial,active,turn
       if(p?.status!=='path-found'||p.kind!=='advance'||p.advanceCost<=t.actor.speed)continue;
       const e=evaluatePreparedAttack(t.actor,h.actor,sword);
       const safe=paid&&pool>=5;
-      emit('boost-sword-'+h.id,'Suporte ofensivo + Goblin Mode',[step('Goblin Mode','Malice Feature',3,'+2 Speed aos goblins até o fim da rodada; confirmar início do turno e não duplicar efeito.'),buff(safe),...attackSteps(p,'Swordplay',h)],['maneuver','move','main'],{beneficiaries:benefits,directDamage:e?.expectedNet??null,spatial:p,target:h.name,notes:[...baseNotes,noteBuff,'Speed simulada '+boosted.actor.speed+'; não altera o token. Swordplay pode conceder Free Strike a um aliado adjacente ao alvo; não incluído no dano.']});
+      emit('boost-sword-'+h.id,'Suporte ofensivo + Goblin Mode',[step('Goblin Mode','Malice Feature',3,'+2 Speed aos goblins até o fim da rodada; confirmar início do turno e não duplicar efeito.'),buff(safe),...attackSteps(p,'Swordplay',h)],['maneuver','move','main'],{beneficiaries:benefits,directDamage:e?.expectedNet??null,spatial:p,target:h.name,targetId:h.id,notes:[...baseNotes,noteBuff,'Speed simulada '+boosted.actor.speed+'; não altera o token. Swordplay pode conceder Free Strike a um aliado adjacente ao alvo; não incluído no dano.']});
       break;
     }
   }
@@ -64,7 +65,7 @@ export function planTurn({actor:t,allies,heroes,members,pool,spatial,active,turn
       const p=route(spatial,t,h,a);
       if(p?.status!=='path-found'||!['charge','advance-charge'].includes(p.kind))continue;
       const actions=p.kind==='charge'?['main']:['move','main'],fs=freeStrike(t,h),withBuff=canBuff&&budget(t,['maneuver',...actions]).status==='legal';
-      emit('charge-'+h.id,withBuff?'Suporte + Charge':'Charge com Free Strike',[...(withBuff?[buff(paid)]:[]),...attackSteps(p,'Charge (Melee Free Strike)',h)],withBuff?['maneuver',...actions]:actions,{beneficiaries:withBuff?benefits:[],directDamage:fs.net,rawDamage:fs.gross,spatial:p,target:h.name,notes:[...baseNotes,...(withBuff?[noteBuff]:[]),'Free Strike de NPC usa dano fixo, sem Power Roll; Edge não aumenta esse dano.']});
+      emit('charge-'+h.id,withBuff?'Suporte + Charge':'Charge com Free Strike',[...(withBuff?[buff(paid)]:[]),...attackSteps(p,'Charge (Melee Free Strike)',h)],withBuff?['maneuver',...actions]:actions,{beneficiaries:withBuff?benefits:[],directDamage:fs.net,rawDamage:fs.gross,spatial:p,target:h.name,targetId:h.id,notes:[...baseNotes,...(withBuff?[noteBuff]:[]),'Free Strike de NPC usa dano fixo, sem Power Roll; Edge não aumenta esse dano.']});
       break;
     }
   }

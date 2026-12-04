@@ -6,14 +6,14 @@ const pct=v=>Number.isFinite(v)?fmt(v*100)+'%':'—';
 const planNames={'in-range':'Atacar da posição atual','advance':'Advance + ataque','charge':'Charge','advance-charge':'Advance + Charge'};
 const spatialNames={'path-found':'Rota encontrada','no-supported-path':'Sem rota no subconjunto','unsupported':'Geometria não suportada','unresolved':'Geometria indeterminada','search-limited':'Limite de busca'};
 const pendingNames={'line-of-effect':'Line of Effect','spatial-path':'Caminho','cover-concealment':'Cover / Concealment','terrain-effects':'Efeitos de terreno','opportunity-attacks':'Opportunity Attacks','turn-timing':'Timing','specific-ability-rules':'Efeitos específicos','action-history':'Ações já consumidas'};
-const tabs=[['advisor','Advisor'],['malice','Malice'],['sheet','Ficha'],['log','Log'],['diagnostics','Diagnóstico']];
+const tabs=[['advisor','Advisor'],['group','Grupo'],['malice','Malice'],['sheet','Ficha'],['log','Log'],['diagnostics','Diagnóstico']];
 const cell=p=>p&&Number.isInteger(p.i)&&Number.isInteger(p.j)?'('+p.i+', '+p.j+')':'—';
 const path=p=>Array.isArray(p)&&p.length?p.map(cell).join(' → '):'—';
 const choose=(p,type)=>'<button class="tda-follow" type="button" data-cmd="turn-lock" data-choice="'+esc(optionKey(p,type))+'">Seguir este plano</button>';
 const metric=(name,value)=>'<div class="tda-metric"><span>'+esc(name)+'</span><strong>'+esc(value)+'</strong></div>';
 const list=items=>items.length?'<ul class="tda-note-list">'+items.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':'';
 export function tabBar(view,s){
-  const counts={advisor:(s.advisor?.candidates?.length??0)+(s.advisor?.activeCandidates?.length??0)+(s.advisor?.activePlans?.length??0)+(s.advisor?.futurePlans?.length??0),malice:s.advisor?.maliceOptions?.length??0,log:s.combatMemory?.sessions?.reduce((n,x)=>n+x.events.filter(e=>e.type==='ACTIVATION_STARTED').length,0)??0,diagnostics:s.errors?.length??0};
+  const counts={advisor:(s.advisor?.candidates?.length??0)+(s.advisor?.activeCandidates?.length??0)+(s.advisor?.activePlans?.length??0)+(s.advisor?.futurePlans?.length??0),group:s.groupTactics?.ready?.length??0,malice:s.advisor?.maliceOptions?.length??0,log:s.combatMemory?.sessions?.reduce((n,x)=>n+x.events.filter(e=>e.type==='ACTIVATION_STARTED').length,0)??0,diagnostics:s.errors?.length??0};
   return '<nav class="tda-tabs" aria-label="Painéis do Tactical Director">'+tabs.map(([id,label])=>'<button type="button" data-cmd="tab" data-view="'+id+'" aria-pressed="'+(id===view)+'" class="'+(id===view?'is-active':'')+'">'+label+(id==='sheet'?'':' <span>'+counts[id]+'</span>')+'</button>').join('')+'</nav>';
 }
 export function candidateHTML(c,{primary=false,active=false,selectable=false}={}){
@@ -88,9 +88,9 @@ export function lockedPlanHTML(s){
     (observed?'<p class="tda-inline-warning">Uso de habilidade correspondente observado nesta ativação. Confirme se esta etapa foi realmente executada.</p>':'')+
     (next?'<div class="tda-script-step is-next"><span class="tda-step-status">Próxima: '+(l.cursor+1)+'/'+p.steps.length+'</span><b>'+esc(next.name)+'</b><p>'+esc(next.detail)+'</p>'+verificationStep(v,l.cursor)+cmd('turn-complete','Confirmar etapa executada','data-index="'+l.cursor+'"')+'</div>':'')+
     '<ol class="tda-script">'+steps+'</ol><div class="tda-metrics">'+metric('Dano estimado na escolha',fmt(p.directDamage))+metric('Malice pendente (planejada)',fmt(checks.pendingCost))+metric('Malice atual',fmt(s.malice?.value))+metric('Aliados no plano original',p.beneficiaries?.length??0)+'</div>'+
-    verificationHTML(v)+(s.executionVerification?.missingCurrent?'<p class="tda-inline-warning">Histórico de seleção não retido; conferência indisponível.</p>':'')+
+    verificationHTML(v)+(done?remainingHTML(s):'')+(s.executionVerification?.missingCurrent?'<p class="tda-inline-warning">Histórico de seleção não retido; conferência indisponível.</p>':'')+
     '<details data-state="locked-route"><summary>Rota original e pressupostos</summary>'+(p.spatial?'<p>Advance: '+esc(path(p.spatial.advancePath))+'</p><p>Charge: '+esc(path(p.spatial.chargePath))+'</p>':'')+list(p.notes??[])+'<p>Estimativas e rota são do momento da escolha. Não são garantia de legalidade atual.</p></details>'+
-    '<div class="tda-turn-buttons">'+cmd('turn-abandon',done?'Liberar roteiro / replanejar':'Abandonar plano / replanejar')+'</div><small>As ações confirmadas permanecem no registro ao replanejar. O módulo não executa nem desfaz ações no Foundry.</small></article>';
+    '<div class="tda-turn-buttons">'+cmd('turn-abandon',done?'Analisar ações restantes (liberar roteiro)':'Abandonar plano / replanejar')+'</div><small>As ações confirmadas permanecem no registro ao replanejar. O módulo não executa nem desfaz ações no Foundry.</small></article>';
 }
 export function advisorHTML(s){
   const a=s.advisor;
@@ -102,7 +102,7 @@ export function advisorHTML(s){
     '<section class="tda-section"><h2>Turno atual</h2><p class="tda-current">'+esc(active.map(t=>t.name).join(' · '))+'</p><p class="tda-callout">Prévia condicional. O registro local considera ações confirmadas pelo Director; ações não registradas, movimento parcial e timing precisam ser conferidos.</p>'+
     (s.turnState?.locked?lockedPlanHTML(s):turnStateHTML(s)+plans(activePlans,!!s.turnState)+(current.length?cards(current,true,!!s.turnState):activePlans.length?' <p class="tda-section-note">Sem ataque direto calculado no estado original; veja planos acima.</p>':'<p class="tda-empty">Nenhuma estimativa suportada para o monstro ativo.</p>'+list(activeReasons.flatMap(t=>t.reasons.map(r=>t.name+': '+r)))))+ (s.turnState?.locked?turnStateHTML(s):'')+(!s.turnState?'<p class="tda-section-note">Sem registro local: não rastreamos ações já usadas.</p>':'')+'</section>':
     '<section class="tda-section"><h2>Turno atual</h2><p class="tda-empty">Nenhum monstro ativo identificado. Selecione uma próxima ativação no Combat Tracker.</p></section>';
-  return currentSection+(s.turnState?.locked?'<details data-state="future-while-locked"><summary>Próximas ativações (consulta opcional)</summary>':'')+'<section class="tda-section"><h2>Próximas ativações <span class="tda-count">'+(future.length+futurePlans.length)+'</span></h2>'+
+  return (a.opponentCount===0?'<p class="tda-inline-warning">Nenhum adversário elegível. Confira participantes e facções na aba Ficha; não há alvo ofensivo identificado.</p>':'')+currentSection+(s.turnState?.locked?'<details data-state="future-while-locked"><summary>Próximas ativações (consulta opcional)</summary>':'')+'<section class="tda-section"><h2>Próximas ativações <span class="tda-count">'+(future.length+futurePlans.length)+'</span></h2>'+
     '<p class="tda-section-note">Opções para monstros com ativações restantes, não para o turno já iniciado.</p>'+
     plans(futurePlans)+(future.length?cards(future,false):futurePlans.length?'':'<p class="tda-empty">Nenhuma opção calculada. Consulte Diagnóstico para os motivos.</p>')+
     '</section>'+(s.turnState?.locked?'</details>':'')+'<details data-state="advisor-notes"><summary>Escopo e limitações</summary>'+list(a.notes??[])+'</details>';
@@ -142,7 +142,7 @@ function logDetail(e){
 function eventRow(e){
   return '<li><b>'+esc(eventLabels[e.type]??e.type)+'</b> · '+esc(logDetail(e))+(e.causality==='unassigned'?' <small>(sem atribuição causal)</small>':'')+'<small> #'+esc(e.seq)+'</small></li>';
 }
-function activationCard(serial,events,current,session,verification=[]){
+function activationCard(serial,events,current,session,verification=[],summaries=[]){
   const a=events[0]?.activation,final=events.findLast(e=>e.type==='ACTIVATION_ENDED')?.finalState,live=current?.serial===serial?current:null;
   const state=live??final,plans=events.filter(e=>e.type==='PLAN_SELECTED');
   const first=events.find(e=>e.type==='ACTIVATION_STARTED')?.observedBoundary,last=live?session.latest:events.findLast(e=>e.type==='ACTIVATION_ENDED')?.observedBoundary;
@@ -152,6 +152,7 @@ function activationCard(serial,events,current,session,verification=[]){
     '<p>Planos escolhidos: '+plans.length+' · Ações confirmadas no registro: '+fmt(confirmed)+'</p><p>Malice observada na ativação: '+fmt(first?.malice)+' → '+fmt(last?.malice)+'</p>'+
     (locked?'<p>Último roteiro: '+esc(locked.plan?.title)+' · '+esc(locked.cursor)+'/'+esc(locked.plan?.steps?.length)+' etapas</p>':'')+
     (plans.length?'<p>Roteiros: '+esc(plans.map(e=>e.plan?.title).join(' → '))+'</p>':'')+
+    activationSummaryHTML(summaries.find(x=>x.serial===serial))+
     verification.filter(v=>v.serial===serial).map(v=>verificationHTML(v,{history:true})).join('')+
     '<ol class="tda-note-list">'+events.slice(-60).map(eventRow).join('')+'</ol>'+(events.length>60?'<p>Eventos anteriores disponíveis no JSON.</p>':'')+'</details>';
 }
@@ -166,7 +167,7 @@ export function combatLogHTML(s){
     return '<section class="tda-section"><h3>'+esc(session.sceneName??session.sceneId)+' · '+(session.id===m.activeSessionId?'Sessão atual':'Segmento anterior')+'</h3>'+
       '<div class="tda-metrics">'+metric('Malice inicial observada',fmt(session.initial?.malice))+metric('Última Malice observada',fmt(session.latest?.malice))+'</div>'+
       '<p>'+session.events.length+' eventos retidos · '+session.droppedEvents+' descartados pelo limite'+(session.latest?.partial?' · Amostragem parcial':'')+'</p>'+
-      activations.slice(0,20).map(([serial,events])=>activationCard(serial,events,current,session,s.executionVerification?.sessions?.find(x=>x.sessionId===session.id)?.plans??[])).join('')+(activations.length>20?'<p>Mais ativações no JSON.</p>':'')+
+      activations.slice(0,20).map(([serial,events])=>activationCard(serial,events,current,session,s.executionVerification?.sessions?.find(x=>x.sessionId===session.id)?.plans??[],s.activationSummaries?.sessions?.find(x=>x.sessionId===session.id)?.activations??[])).join('')+(activations.length>20?'<p>Mais ativações no JSON.</p>':'')+
       '<details data-state="log-combat-'+session.id+'"><summary>Alterações gerais / entre ativações ('+ungrouped.length+')</summary><ol class="tda-note-list">'+ungrouped.slice(-60).map(eventRow).join('')+'</ol>'+(ungrouped.length>60?'<p>Eventos anteriores disponíveis no JSON.</p>':'')+'</details></section>';
   }).join('');
   return '<section class="tda-section"><h2>Combat Log</h2><p class="tda-callout">Memória local da sessão. Alterações de Stamina, posição e Malice são observações, não prova de autoria ou de ação consumida. Histórico anterior à primeira amostragem é desconhecido. Recarregar o navegador apaga a memória.</p><p>Segmentos descartados: '+fmt(m.droppedSessions)+' · Erros de captura: '+fmt(m.errors)+'</p></section>'+sections;
@@ -195,4 +196,30 @@ export function verificationHTML(v,{history=false}={}){
     (v.target?.staminaChanges?.length?'<p>Variações de Stamina do alvo no roteiro: '+esc(v.target.staminaChanges.map(x=>signed(x.delta)).join(', '))+' (sem atribuição causal).</p>':'')+
     '<p class="tda-section-note">Deslocamento amostrado não é custo real; reduções de Malice e efeitos não provam autoria. Confirmação continua manual.</p>'+
     (history?'<details data-state="verification-'+esc(v.serial)+'-'+esc(v.lockId)+'"><summary>Conferência por etapa · '+esc(v.title)+'</summary>'+v.steps.map((s,i)=>'<p><b>'+esc(s.name)+'</b> · '+(s.confirmed?'Confirmada':'Não confirmada')+'</p>'+verificationStep(v,i)).join('')+'</details>':'')+'</section>';
+}
+
+function activationSummaryHTML(a){
+  if(!a)return '';
+  return '<div class="tda-section-note"><b>Ativação completa (não apenas o roteiro)</b><p>Deslocamento geométrico observado: '+fmt(a.movement?.observed)+' squares'+(a.afterLastCompletion?' · Após última conclusão: '+fmt(a.afterLastCompletion.observed)+' squares':'')+'. Não representa custo nem comprova Advance.</p>'+list((a.confirmedActions??[]).map(e=>e.name+(e.manual?' · registro manual':' · roteiro')))+(a.quality==='partial'?'<p>Histórico parcial.</p>':'')+'</div>';
+}
+function remainingHTML(s){
+  const t=s.turnState,actor=s.tokens?.find(x=>x.id===t?.actorId);
+  if(!actor)return '';
+  const used=consumedActions(t),labels=['main','move','maneuver'].map(slot=>metric(slotLabels[slot],remainingBudget(actor,t,[slot]).status==='legal'?'Pode caber*':remainingBudget(actor,t,[slot]).status==='illegal'?'Sem orçamento':'Indeterminado')).join('');
+  const count=(s.advisor?.activePlans?.length??0)+(s.advisor?.activeCandidates?.length??0);
+  return '<section class="tda-turn-state"><h3>Ações restantes registradas</h3><div class="tda-metrics">'+labels+metric('Speed preparada',fmt(actor.actor.speed))+'</div><p>*Após '+used.length+' ações registradas; verifique ações não confirmadas, condições e conversões. '+count+' opções calculadas ao liberar o roteiro. O histórico permanece.</p>'+activationSummaryHTML(s.activationSummaries?.current)+'</section>';
+}
+export function groupHTML(s){
+  const g=s.groupTactics;
+  if(!g||g.status==='unsupported')return '<section class="tda-section"><h2>Estratégia coletiva</h2><p class="tda-empty">Requer combate iniciado, iniciativa padrão e geometria suportada.</p></section>';
+  if(g.status==='no-opponents')return '<section class="tda-section"><h2>Estratégia coletiva</h2><p class="tda-inline-warning">Nenhum adversário elegível. Confira participantes e facções na aba Ficha.</p></section>';
+  const focus=g.focus[0];
+  const focusCard=f=>'<article class="tda-card"><h3>'+esc(f.target)+'</h3><div class="tda-metrics">'+metric('Dano somado (cond.)',fmt(f.damage))+metric('Dano sem Malice',fmt(f.freeDamage))+metric('Malice conjunta',fmt(f.cost))+metric('Saldo simulado',fmt(f.remainingMalice))+'</div><p>Stamina: '+fmt(f.stamina)+' · Temp: '+fmt(f.temporary)+' · '+f.choices.length+' atacantes independentes.</p>'+list(f.choices.map(x=>x.actor+' · '+x.ability+' · '+fmt(x.damage)+' dano · '+fmt(x.cost)+' Malice'))+'<details data-state="group-free-'+esc(f.targetId)+'"><summary>Alternativa sem Malice</summary>'+list(f.freeChoices.map(x=>x.actor+' · '+x.ability+' · '+fmt(x.damage)))+'</details></article>';
+  const maliceCards=(g.malice??[]).map(m=>'<article class="tda-card"><h3>'+esc(m.name)+' · '+fmt(m.cost)+' Malice</h3><p>'+esc(m.ancestry)+' · '+(m.affordable===true?'Saldo suficiente':m.affordable===false?'Saldo insuficiente':'Saldo desconhecido')+' · '+esc(m.duration)+'</p><p>'+esc(m.detail)+'</p><p><b>Possíveis executores:</b> '+esc(m.holders.map(t=>t.name).join(', '))+'</p><p><b>Beneficiários / alvos potenciais:</b> '+esc(m.beneficiaries.map(t=>t.name+(t.remaining===false?' (sem ativação restante)':'')+(Number.isFinite(t.healing)?' +'+t.healing+' Stamina':'')+(Number.isFinite(t.adjacent)?' ('+t.adjacent+' adjacentes)':'')).join(', ')||'Nenhum identificado')+'</p>'+(m.conditionedTargets?.length?'<p>Alvos com condições: '+esc(m.conditionedTargets.join(', '))+'</p>':'')+(Number.isFinite(m.potentialHealing)?'<p>Recuperação potencial: '+fmt(m.potentialHealing)+'</p>':'')+(Number.isFinite(m.potentialGross)?'<p>Dano bruto potencial: '+fmt(m.potentialGross)+'</p>':'')+(m.observedThisRound?'<p class="tda-inline-warning">Uso/confirmação observado neste round. Confira repetição e efeitos atuais.</p>':'')+'<p>Saldo se usada isoladamente: '+fmt(m.remaining)+'</p></article>').join('');
+  return '<section class="tda-section"><h2>Estratégia coletiva</h2><p class="tda-callout">Prioridades condicionais, não ordem obrigatória. Não modifica iniciativa ou roteiro fixado. Recalcule entre ativações.</p><div class="tda-metrics">'+metric('Ativações individuais restantes',g.ready.length)+metric('Adversários elegíveis',g.opponents)+metric('Malice compartilhada',fmt(g.pool))+metric('Malice após roteiro fixado',fmt(g.futurePool))+'</div>'+
+    (g.limited?'<p class="tda-inline-warning">Busca limitada; veja premissas.</p>':'')+(g.pendingLockedCost?'<p>Reserva teórica do roteiro fixado: '+fmt(g.pendingLockedCost)+' Malice; confirmar gastos já feitos.</p>':'')+'<h3>Prioridade de ativação</h3><ol class="tda-note-list">'+g.order.map(t=>'<li><b>'+esc(t.name)+'</b> · '+esc(t.reason)+(t.support?'<p>'+esc(t.support.title)+' · '+fmt(t.support.cost)+' Malice · '+esc(t.support.beneficiaries.map(b=>b.name).join(', '))+' · '+esc(t.support.duration)+'</p>':'')+'</li>').join('')+'</ol>'+
+    '<h3>Concentração de ataques</h3><p>Uma opção por criatura, reserva conjunta de Malice. Alternativas independentes no estado atual; não incluem sinergias presumidas, nem garantem dano ou legalidade conjunta.</p>'+(focus?focusCard(focus):'<p>Nenhum ataque com rota e dano líquido suportados contra alvo elegível.</p>')+(g.focus.length>1?'<details data-state="group-other-focus"><summary>Outros alvos de foco</summary>'+g.focus.slice(1).map(focusCard).join('')+'</details>':'')+
+    (g.supportAlternative?'<article class="tda-card"><h3>Alternativa: suporte antes dos ataques</h3><p>'+esc(g.supportAlternative.supportActor+' · '+g.supportAlternative.title+' → '+g.supportAlternative.target)+'</p><div class="tda-metrics">'+metric('Malice suporte + ataques',fmt(g.supportAlternative.totalCost))+metric('Dano dos demais (cond.)',fmt(g.supportAlternative.attackDamage))+metric('Saldo simulado',fmt(g.supportAlternative.remainingMalice))+'</div>'+list(g.supportAlternative.choices.map(x=>x.actor+' · '+x.ability+' · '+fmt(x.cost)+' Malice'))+'<p>'+esc(g.supportAlternative.note)+'</p></article>':'')+
+    '<h3>Malice — oportunidades coletivas</h3><p>Custos independentes, concorrentes com a concentração de ataques. Não somar sem conferir o saldo.</p>'+(maliceCards||'<p>Nenhum efeito coletivo conhecido com possível executor.</p>')+
+    '<details data-state="group-limits"><summary>Premissas e exclusões</summary>'+list(g.notes??[])+list(g.excluded.map(t=>t.name+': '+t.reason))+'</details></section>';
 }

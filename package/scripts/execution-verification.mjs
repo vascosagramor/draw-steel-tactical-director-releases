@@ -94,7 +94,7 @@ export function verifyPlan(selection,events,{cursor=0,frame=null,partial=false,s
     if(s.cost>0||cost.decreases>0)checks.push(cost);
     // Match the original ability within the whole plan, allowing delayed step
     // confirmations. Repeated names/IDs or multiple uses are ambiguous.
-    if(s.abilityId||!['Advance','Defend','Charge (Melee Free Strike)'].includes(s.name)){
+    if(s.abilityId||!['Advance','Charge (Melee Free Strike)'].includes(s.name)){
       const observed=scoped.filter(e=>e.type==='ABILITY_OBSERVED'&&matching(s,e));
       const repeated=steps.filter(x=>s.abilityId&&x.abilityId?s.abilityId===x.abilityId:name(s)===name(x)).length!==1;
       const unique=observed.length===1&&!repeated;
@@ -107,6 +107,7 @@ export function verifyPlan(selection,events,{cursor=0,frame=null,partial=false,s
       const missing=speed.some(x=>x.expected!==null&&!x.observed&&x.actual!==null);
       checks.push(check('speed',!stepQuality?'unknown':all?'consistent':done?(missing?'divergence':'unknown'):'pending',all?'Speed compatível com +2 observado; não prova origem ou duração.':'Aumento de Speed esperado não observado para todos os goblins. Confirme aplicação manual.',{targets:speed}));
     }
+    if(s.name==='Defend')checks.push(check('effect',done?'unknown':'pending','Double Bane defensivo não verificado pela invocação da habilidade. Confirme aplicação e duração.'));
     if(s.name==='Get Reckless!')checks.push(check('effect',done?'unknown':'pending','Edge nos aliados e proteção opcional não são verificáveis pelo saldo ou carta de habilidade. Confirme os efeitos.'));
     if(plannedMove(p,s)!==null){
       const m=movementEvidence(window,p.actorId),max=moveCap(p,s,i),planned=plannedMove(p,s);
@@ -160,4 +161,27 @@ export function deriveExecution(memory,state){
   }
   const current=state?.locked?sessions.find(s=>s.sessionId===memory.activeSessionId)?.plans.find(p=>p.serial===state.serial&&p.lockId===state.locked.id)??null:null;
   return {schema:1,current,sessions,missingCurrent:!!state?.locked&&!current,notes:['Verificação observacional local; não há atribuição automática de causa.','Histórico descartado, captura parcial ou correções reduzem a confiança.']};
+}
+
+export function activationSummaries(memory,state){
+  const sessions=[];
+  for(const s of memory?.sessions??[]){
+    const by=new Map();
+    for(const e of s.events??[])if(e.activation){
+      const k=e.activation.serial;
+      if(!by.has(k))by.set(k,[]);
+      by.get(k).push(e);
+    }
+    const activations=[...by.entries()].map(([serial,events])=>{
+      const live=s.id===memory.activeSessionId&&state?.serial===serial?state:null;
+      const ledger=live??events.findLast(e=>e.type==='ACTIVATION_ENDED')?.finalState;
+      const actorId=events[0].activation.actorId;
+      const m=movementEvidence(events,actorId);
+      const lastComplete=events.findLast(e=>e.type==='PLAN_COMPLETED');
+      const after=lastComplete?movementEvidence(events.filter(e=>e.seq>lastComplete.seq),actorId):null;
+      return {serial,actorId,name:events[0].activation.name,round:events[0].activation.round,active:!!live,quality:s.droppedEvents||memory.errors||!ledger?'partial':'sampled',confirmedActions:ledger?.events??null,movement:m,afterLastCompletion:after};
+    });
+    sessions.push({sessionId:s.id,activations});
+  }
+  return {schema:1,sessions,current:state?sessions.find(s=>s.sessionId===memory.activeSessionId)?.activations.find(a=>a.serial===state.serial)??null:null};
 }
