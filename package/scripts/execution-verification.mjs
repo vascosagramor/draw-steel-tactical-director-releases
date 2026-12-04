@@ -67,35 +67,43 @@ function isGeometrySupported(p){return p.verificationSpec?.squareGrid===true||p.
 export function verifyPlan(selection,events,{cursor=0,frame=null,partial=false,status='active',undone=false}={}){
   const p=selection.plan,baseline=selection.verificationFrame;
   const scoped=events.filter(e=>e.seq>selection.seq&&e.activation?.serial===selection.activation?.serial);
-  const steps=p.steps??[],confirmed=new Map();
+  const steps=p.steps??[],confirmed=new Map(),skipped=new Map();
   // A correction invalidates that confirmation, but cannot undo native events.
   for(const e of scoped){
     if(e.type==='STEP_CONFIRMED'&&e.lockId===selection.lockId)confirmed.set(e.index,e);
-    if(e.type==='RECORD_UNDONE'&&e.event?.lockId===selection.lockId)confirmed.delete(e.event.index);
+    if(e.type==='STEP_SKIPPED'&&e.lockId===selection.lockId)skipped.set(e.index,e);
+    if(e.type==='RECORD_UNDONE'&&e.event?.lockId===selection.lockId){confirmed.delete(e.event.index);skipped.delete(e.event.index);}
   }
-  const endpoint=cursor===steps.length&&steps.length?confirmed.get(steps.length-1)?.verificationFrame??frame:frame;
+  const decisions=[...confirmed.values(),...skipped.values()].sort((a,b)=>a.seq-b.seq);
+  const endpoint=cursor===steps.length&&steps.length?decisions.at(-1)?.verificationFrame??frame:frame;
   const firstPool=baseline?.malice??p.initialMalice??null;
   const endPool=endpoint?.malice??null;
   const aggregate=maliceEvidence(scoped,firstPool,endPool);
   const plannedTotal=steps.reduce((n,s)=>n+(finite(s.cost)?s.cost:0),0);
-  const confirmedCost=steps.slice(0,cursor).reduce((n,s)=>n+(finite(s.cost)?s.cost:0),0);
+  const confirmedCost=steps.reduce((n,s,i)=>n+(confirmed.has(i)&&finite(s.cost)?s.cost:0),0);
   const overallMove=movementEvidence(scoped,p.actorId);
   const movementSteps=steps.map((s,i)=>({i,cost:plannedMove(p,s),cap:moveCap(p,s,i)})).filter(x=>x.cost!==null);
   const cap=movementSteps.length&&movementSteps.every(x=>x.cap!==null)?movementSteps.reduce((n,x)=>n+x.cap,0):null;
   const quality=!partial&&!undone&&!!baseline&&!!endpoint&&baseline.partial!==true&&endpoint.partial!==true;
-  let priorSeq=selection.seq,priorFrame=baseline??{malice:firstPool};
+  const claims=new Map();for(const e of scoped){if(e.type==='STEP_CONFIRMED')for(const id of e.evidenceSeqs??[])claims.set(id,e.seq);if(['ACTION_RECORDED','ACTION_RECONCILED'].includes(e.type))for(const id of e.event?.evidenceSeqs??[])claims.set(id,e.seq);if(e.type==='RECORD_UNDONE')for(const id of e.event?.evidenceSeqs??[])claims.delete(id);}
+  const boundaries=scoped.filter(e=>['STEP_CONFIRMED','STEP_SKIPPED','ACTION_RECORDED','ACTION_RECONCILED','RECORD_UNDONE'].includes(e.type));
   const results=steps.map((s,i)=>{
-    const conf=confirmed.get(i),done=i<cursor,next=i===cursor&&status==='active';
-    if(!done&&!next)return {index:i,name:s.name,confirmed:false,status:'pending',checks:[]};
+    const conf=confirmed.get(i),done=!!conf,next=i===cursor&&status==='active'&&!skipped.has(i);
+    if(skipped.has(i))return {index:i,name:s.name,confirmed:false,state:'skipped',status:'skipped',checks:[]};
+    if(!done&&!next)return {index:i,name:s.name,confirmed:false,state:'pending',status:'pending',checks:[]};
+    const previous=boundaries.filter(e=>!conf||e.seq<conf.seq).at(-1);
+    const priorSeq=previous?.seq??selection.seq,priorFrame=previous?.verificationFrame??baseline??{malice:firstPool};
     const boundary=conf?.verificationFrame??(next?endpoint:null);
     const window=scoped.filter(e=>e.seq>priorSeq&&(!conf||e.seq<conf.seq));
-    const stepQuality=quality&&!!priorFrame&&!!boundary&&priorFrame.partial!==true&&boundary.partial!==true;
+    const missingEvidence=conf?.evidenceSeqs?.some(id=>!scoped.some(e=>e.seq===id))??false;
+    const stepQuality=quality&&!missingEvidence&&!!priorFrame&&!!boundary&&priorFrame.partial!==true&&boundary.partial!==true;
     const checks=[],cost=resourceCheck(s.cost,maliceEvidence(window,priorFrame?.malice,boundary?.malice),done,stepQuality);
     if(s.cost>0||cost.decreases>0)checks.push(cost);
+    if(missingEvidence)checks.push(check('evidence','unknown','Parte da evidência associada ocorreu fora deste roteiro ou não foi retida. Consulte a ativação.'));
     // Match the original ability within the whole plan, allowing delayed step
     // confirmations. Repeated names/IDs or multiple uses are ambiguous.
     if(s.abilityId||!['Advance','Charge (Melee Free Strike)'].includes(s.name)){
-      const observed=scoped.filter(e=>e.type==='ABILITY_OBSERVED'&&matching(s,e));
+      const observed=scoped.filter(e=>e.type==='ABILITY_OBSERVED'&&matching(s,e)&&(!claims.has(e.seq)||claims.get(e.seq)===conf?.seq));
       const repeated=steps.filter(x=>s.abilityId&&x.abilityId?s.abilityId===x.abilityId:name(s)===name(x)).length!==1;
       const unique=observed.length===1&&!repeated;
       const outside=unique&&!window.some(e=>e.seq===observed[0].seq);
@@ -110,30 +118,36 @@ export function verifyPlan(selection,events,{cursor=0,frame=null,partial=false,s
     if(s.name==='Defend')checks.push(check('effect',done?'unknown':'pending','Double Bane defensivo não verificado pela invocação da habilidade. Confirme aplicação e duração.'));
     if(s.name==='Get Reckless!')checks.push(check('effect',done?'unknown':'pending','Edge nos aliados e proteção opcional não são verificáveis pelo saldo ou carta de habilidade. Confirme os efeitos.'));
     if(plannedMove(p,s)!==null){
-      const m=movementEvidence(window,p.actorId),max=moveCap(p,s,i),planned=plannedMove(p,s);
+      const moveWindow=Array.isArray(conf?.evidenceSeqs)?scoped.filter(e=>conf.evidenceSeqs.includes(e.seq)&&e.type==='POSITION_CHANGED'):window.filter(e=>!claims.has(e.seq)||claims.get(e.seq)===conf?.seq);
+      const m=movementEvidence(moveWindow,p.actorId),max=moveCap(p,s,i),planned=plannedMove(p,s);
       const goal=slot(s)==='move'?cell(p.spatial?.advancePath?.at(-1)):cell(p.spatial?.chargePath?.at(-1));
       const actual=position(frameToken(boundary,p.actorId)?.position)??m.last;
       const off=goal&&actual?!eq(goal,actual):null;
       const startSpeed=stateAt(priorFrame,p.actorId),endSpeed=stateAt(boundary,p.actorId);
       const speedChanges=window.filter(e=>e.type==='ACTOR_STATE_CHANGED'&&e.tokenId===p.actorId&&e.before?.speed!==e.after?.speed);
-      const stable=finite(startSpeed)&&startSpeed===endSpeed&&!speedChanges.length&&stepQuality&&!m.unknown&&isGeometrySupported(p);
-      const observedCap=stable?startSpeed:null,observedExcess=stable?Math.max(0,m.observed-observedCap):null;
+      const sampledSpeeds=moveWindow.filter(e=>e.type==='POSITION_CHANGED'&&e.tokenId===p.actorId).flatMap(e=>[e.observedSpeed?.before,e.observedSpeed?.after]);
+      const stableSamples=sampledSpeeds.length>0&&sampledSpeeds.every(finite)&&new Set(sampledSpeeds).size===1;
+      const stable=stepQuality&&!m.unknown&&isGeometrySupported(p)&&(sampledSpeeds.length&&sampledSpeeds.every(finite)?stableSamples:finite(startSpeed)&&startSpeed===endSpeed&&!speedChanges.length);
+      const observedCap=stable?(stableSamples?sampledSpeeds[0]:startSpeed):null,observedExcess=stable?Math.max(0,m.observed-observedCap):null;
       const possibleExcessObserved=observedExcess!==null&&observedExcess>0;
       const over=max!==null&&m.observed>max;
       const moveStatus=!isGeometrySupported(p)||!stepQuality||m.unknown?'unknown':over||possibleExcessObserved?'divergence':!done?'pending':off?'divergence':m.events&&off===false?'consistent':'unknown';
       checks.push(check('movement',moveStatus,'Deslocamento geométrico amostrado; não é custo de movimento nem identifica Advance, Charge, Shift ou Forced Movement.',{...m,plannedCost:planned,simulatedCap:max,remainingUpperBound:max!==null&&!m.unknown&&stepQuality&&isGeometrySupported(p)?Math.max(0,max-m.observed):null,recordedSpeed:endSpeed,observedCap,observedExcess,possibleExcessObserved,remainingObservedUpperBound:stable?Math.max(0,observedCap-m.observed):null,destination:goal,actualDestination:actual,destinationDiffers:off,possibleExcess:over}));
     }
-    if(conf){priorSeq=conf.seq;priorFrame=conf.verificationFrame??null;}
-    return {index:i,name:s.name,confirmed:done,status:done?flags(checks.length?checks:[check('execution','unknown','Sem evidência mecânica específica.')]):'pending',checks};
+    return {index:i,name:s.name,confirmed:done,state:done?'completed':'pending',status:done?flags(checks.length?checks:[check('execution','unknown','Sem evidência mecânica específica.')]):'pending',checks};
   });
   const targetDeltas=scoped.filter(e=>e.type==='STAMINA_CHANGED'&&e.tokenId===p.targetId).map(e=>({seq:e.seq,delta:e.delta,temporaryDelta:e.temporaryDelta}));
-  const completed=cursor===steps.length&&steps.length>0;
-  const aggregateCost=resourceCheck(completed?plannedTotal:confirmedCost,aggregate,completed,quality);
+  const completed=confirmed.size+skipped.size===steps.length&&steps.length>0;
+  const aggregateCost=resourceCheck(confirmedCost,aggregate,completed,quality);
   const movementOver=cap!==null&&overallMove.observed>cap&&isGeometrySupported(p);
-  const observedOver=results.some(s=>s.checks?.some(c=>c.kind==='movement'&&c.possibleExcessObserved));
-  const movementWarning=observedOver?'Deslocamento amostrado excede a Speed registrada estável em uma etapa; confirmar tipo de movimento e efeitos.':movementOver?'Deslocamento total observado excede o orçamento simulado; confirme movimentos adicionais.':null;
-  const overall=flags([aggregateCost,...results.filter(x=>x.confirmed).map(x=>({status:x.status})),...(movementOver?[{status:'divergence'}]:[]),...(!quality?[{status:'unknown'}]:[])]);
-  return {schema:1,serial:selection.activation?.serial,lockId:selection.lockId,actorId:p.actorId,title:p.title,status:completed?'completed':status,cursor,total:steps.length,quality:quality?'sampled':'partial-or-corrected',verdict:completed?overall:'pending',steps:results,malice:{...aggregate,plannedTotal,confirmedCost,status:aggregateCost.status},movement:{...overallMove,geometrySupported:isGeometrySupported(p),plannedCost:movementSteps.length?movementSteps.reduce((n,x)=>n+x.cost,0):null,simulatedCap:cap,possibleExcess:movementOver,possibleExcessObserved:observedOver,warning:movementWarning},target:{id:p.targetId??null,expectedDamage:num(p.directDamage),staminaChanges:targetDeltas,causality:'unassigned'},notes:['Janelas entre confirmações são temporais, não causais. Valores podem incluir eventos alheios, atrasos e amostras perdidas.','Compatível significa apenas evidência observada compatível; não garante execução integral ou legalidade.']};
+  const unassignedRows=scoped.filter(e=>e.type==='POSITION_CHANGED'&&e.tokenId===p.actorId&&!claims.has(e.seq));
+  const unassigned=movementEvidence(unassignedRows,p.actorId),speeds=unassignedRows.flatMap(e=>[e.observedSpeed?.before,e.observedSpeed?.after]);
+  const unassignedCap=quality&&isGeometrySupported(p)&&!unassigned.unknown&&unassignedRows.length&&speeds.every(finite)&&new Set(speeds).size===1?speeds[0]:null;
+  const unassignedExcess=unassignedCap!==null&&unassigned.observed>unassignedCap;
+  const observedOver=unassignedExcess||results.some(s=>s.checks?.some(c=>c.kind==='movement'&&c.possibleExcessObserved));
+  const movementWarning=observedOver?'Deslocamento amostrado excede a Speed registrada estável se for um único movimento; confirmar tipo de movimento e efeitos.':movementOver?'Deslocamento total observado excede o orçamento simulado; confirme movimentos adicionais.':null;
+  const overall=flags([aggregateCost,...results.filter(x=>x.confirmed).map(x=>({status:x.status})),...(movementOver||observedOver?[{status:'divergence'}]:[]),...(!quality?[{status:'unknown'}]:[])]);
+  return {schema:1,serial:selection.activation?.serial,lockId:selection.lockId,actorId:p.actorId,title:p.title,status:completed?(skipped.size?'resolved':'completed'):status,cursor,completedCount:confirmed.size,skippedCount:skipped.size,total:steps.length,quality:quality?'sampled':'partial-or-corrected',verdict:completed?overall:'pending',steps:results,malice:{...aggregate,plannedTotal,confirmedCost,status:aggregateCost.status},movement:{...overallMove,geometrySupported:isGeometrySupported(p),plannedCost:movementSteps.length?movementSteps.reduce((n,x)=>n+x.cost,0):null,simulatedCap:cap,possibleExcess:movementOver,possibleExcessObserved:observedOver,unassigned:{...unassigned,stableSpeed:unassignedCap,possibleExcess:unassignedExcess},warning:movementWarning},target:{id:p.targetId??null,expectedDamage:num(p.directDamage),staminaChanges:targetDeltas,causality:'unassigned'},notes:['Janelas entre confirmações são temporais, não causais. Valores podem incluir eventos alheios, atrasos e amostras perdidas.','Compatível significa apenas evidência observada compatível; não garante execução integral ou legalidade.']};
 }
 // Replay retained journal. Freeze at final confirmation, reopen on undo; never
 // mix an abandoned plan or another activation with the currently pinned plan.
@@ -153,7 +167,7 @@ export function deriveExecution(memory,state){
       const lock=active.selection.lockId;
       if(e.type==='RECORD_UNDONE'&&e.event?.lockId===lock){active.undone=true;active.frozen=false;active.cursor=e.cursor??Math.max(0,active.cursor-1);active.frame=e.verificationFrame??active.frame;}
       if(!active.frozen)active.events.push(e);
-      if(e.type==='STEP_CONFIRMED'&&e.lockId===lock){active.cursor=e.cursor;active.frame=e.verificationFrame??active.frame;if(e.cursor===e.total)active.frozen=true;}
+      if(['STEP_CONFIRMED','STEP_SKIPPED'].includes(e.type)&&e.lockId===lock){active.cursor=e.cursor;active.frame=e.verificationFrame??active.frame;if(e.cursor===e.total)active.frozen=true;}
       if((e.type==='PLAN_ABANDONED'||e.type==='PLAN_RELEASED')&&e.lockId===lock)finish(e.type==='PLAN_RELEASED'?'released':'abandoned',e.verificationFrame);
       else if(e.type==='ACTIVATION_ENDED')finish('ended',e.verificationFrame);
     }
@@ -184,8 +198,10 @@ export function activationSummaries(memory,state){
       const actorId=events[0].activation.actorId;
       const m=movementEvidence(events,actorId);
       const lastComplete=events.findLast(e=>e.type==='PLAN_COMPLETED');
+      const claimed=new Set((ledger?.events??[]).flatMap(e=>e.evidenceSeqs??[]));
+      const unassignedRows=events.filter(e=>e.type==='POSITION_CHANGED'&&e.tokenId===actorId&&!claimed.has(e.seq));const unassigned=movementEvidence(unassignedRows,actorId);const speeds=unassignedRows.flatMap(e=>[e.observedSpeed?.before,e.observedSpeed?.after]);const stableSpeed=!s.droppedEvents&&!memory.errors&&!!ledger&&!unassigned.unknown&&unassignedRows.length&&unassignedRows.every(e=>e.squareGrid===true&&!e.partial)&&speeds.every(finite)&&new Set(speeds).size===1?speeds[0]:null;
       const after=lastComplete?movementEvidence(events.filter(e=>e.seq>lastComplete.seq),actorId):null;
-      return {serial,actorId,name:events[0].activation.name,round:events[0].activation.round,active:!!live,quality:s.droppedEvents||memory.errors||!ledger?'partial':'sampled',confirmedActions:ledger?.events??null,movement:m,afterLastCompletion:after};
+      return {serial,actorId,name:events[0].activation.name,round:events[0].activation.round,active:!!live,quality:s.droppedEvents||memory.errors||!ledger?'partial':'sampled',confirmedActions:ledger?.events?.filter(e=>!['skipped','observation'].includes(e.slot))??null,movement:m,unassignedMovement:{...unassigned,stableSpeed,possibleExcess:stableSpeed!==null&&unassigned.observed>stableSpeed,excess:stableSpeed===null?null:Math.max(0,unassigned.observed-stableSpeed)},afterLastCompletion:after};
     });
     sessions.push({sessionId:s.id,activations});
   }

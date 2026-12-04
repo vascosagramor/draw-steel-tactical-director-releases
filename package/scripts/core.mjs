@@ -4,7 +4,7 @@ import {planTurn} from './action-planner.mjs';
 import {capturePreparedActor,capturePreparedAbility,evaluatePreparedAttack,candidateBudget} from './integration.mjs';
 import {powerDistribution,creatureState} from './rules.mjs';
 export const ID = 'draw-steel-tactical-director';
-export const VERSION = '0.4.1';
+export const VERSION = '0.4.2';
 export const CHARS = ['might','agility','reason','intuition','presence'];
 export const path = (o,p) => p.split('.').reduce((v,k)=>v?.[k],o);
 export const num = v => (typeof v==='number' || (typeof v==='string' && v.trim()!=='')) && Number.isFinite(Number(v)) ? Number(v) : null;
@@ -208,7 +208,7 @@ export function tacticalAdvisor(report,spatial=null){
         const metric=integrated?.expectedNet??estimate.expected;
         const movementCost=spatialPlan?.status==='path-found'?spatialPlan.totalCost:gap;
         const score=Math.round((metric-0.2*movementCost-0.4*cost)*100)/100;
-        (active?result.activeCandidates:result.candidates).push({scope:active?'active-preview':'future',actorId:t.id,actor:t.name,role:t.actor.role,abilityId:a.id,ability:a.name,targetId:h.id,target:h.name,distance,range,minimumMove:gap,movementCost,spatial:spatialPlan,plan,cost,estimate,score,scoreBasis:integrated?.expectedNet!=null?'conditional-net':'gross-only',legality:{status:'conditional',budget,unresolved:[...(spatialPlan?.status==='path-found'?[]:['line-of-effect','spatial-path']),'cover-concealment','terrain-effects','opportunity-attacks','turn-timing','specific-ability-rules','action-history']},notes});
+        (active?result.activeCandidates:result.candidates).push({scope:active?'active-preview':'future',actorId:t.id,actor:t.name,role:t.actor.role,abilityId:a.id,ability:a.name,targetId:h.id,target:h.name,distance,range,minimumMove:gap,movementCost,spatial:spatialPlan,plan,cost,rollExtras:{edge,bane:spatialBane},estimate,score,scoreBasis:integrated?.expectedNet!=null?'conditional-net':'gross-only',legality:{status:'conditional',budget,unresolved:[...(spatialPlan?.status==='path-found'?[]:['line-of-effect','spatial-path']),'cover-concealment','terrain-effects','opportunity-attacks','turn-timing','specific-ability-rules','action-history']},notes});
       }
     }
     if(report.systemVersion==='1.2.3'&&spatial){

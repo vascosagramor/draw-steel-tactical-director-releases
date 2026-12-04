@@ -1,4 +1,6 @@
 // Bounded coordination of independent individual options, not a joint battlefield simulation.
+import {pendingSteps} from './turn-state.mjs';
+import {evaluatePreparedAttack} from './integration.mjs';
 import {creatureState} from './rules.mjs';
 const finite=Number.isFinite;
 const sum=(xs,fn)=>xs.reduce((n,x)=>n+fn(x),0);
@@ -52,7 +54,7 @@ export function groupTactics(report,advisor){
   out.limited ||= valid.length>limits.options;
   const rows=valid.slice(0,limits.options);
   const locked=report.turnState?.locked;
-  out.pendingLockedCost=locked?sum(locked.plan.steps.slice(locked.cursor),s=>finite(s.cost)?s.cost:0):0;
+  out.pendingLockedCost=locked?sum(pendingSteps(locked),s=>finite(s.cost)?s.cost:0):0;
   out.futurePool=out.pool===null?null:Math.max(0,out.pool-out.pendingLockedCost);
   const budget=out.futurePool===null?0:Math.max(0,Math.min(limits.malice,Math.floor(out.futurePool)));
   if(out.pendingLockedCost)out.notes.push('Reserva conservadora dos custos ainda não confirmados do roteiro fixado; gastos já realizados mas não confirmados podem reduzir temporariamente o orçamento duas vezes.');
@@ -98,7 +100,7 @@ export function groupTactics(report,advisor){
   // Round-scoped observed evidence only, no presumed buff or resource reservation.
   const session=report.combatMemory?.sessions?.find(s=>s.id===report.combatMemory.activeSessionId);
   const seen=(name)=>(session?.events??[]).filter(e=>e.activation?.round===c.round&&((e.type==='ABILITY_OBSERVED'&&e.name===name)||(e.type==='STEP_CONFIRMED'&&e.step?.name===name))).length>0;
-  const canStart=t=>available(t)||active(t)&&!report.turnState?.locked&&report.turnState?.actorId===t.id&&report.turnState.timing!=='closed'&&!report.turnState.events?.some(e=>['main','move','maneuver','defend'].includes(e.slot));
+  const canStart=t=>available(t)||active(t)&&!report.turnState?.locked&&!report.actionReconciliation?.movement?.events&&!report.actionReconciliation?.abilities?.length&&report.turnState?.actorId===t.id&&report.turnState.timing!=='closed'&&!report.turnState.events?.some(e=>['main','move','maneuver','defend'].includes(e.slot));
   const feature=(id,ancestry,detail,beneficiaries,extra={})=>{
     const holders=enemies.filter(t=>keywords(t).includes(ancestry)&&known(t,id)&&canStart(t)&&!members.get(t.id)?.groupId&&!t.actor.status?.includes('surprised')&&!(known(t,id)?.action==='triggered'&&t.actor.status?.includes('dazed')));
     if(!holders.length)return;
@@ -117,6 +119,26 @@ export function groupTactics(report,advisor){
   feature('staying-power','human','Recuperação potencial de Stamina de humanos não-minions; não inclui incapacitados fora da amostra elegível.',healing,{duration:'Imediato',potentialHealing:sum(healing,t=>t.healing)});
   const adjacent=opponents.map(h=>({id:h.id,name:h.name,adjacent:goblins.filter(t=>distance(t,h)===1).length})).filter(h=>h.adjacent>0);
   feature('tiny-stabs','goblin','Dano bruto potencial pela adjacência geométrica de goblins. Confirmar regras, alvos e imunidades.',adjacent,{duration:'Imediato',potentialGross:sum(adjacent,h=>h.adjacent)});
+  // Isolated marginal Edge estimate only for supported power rolls with the same existing modifier assumptions.
+  for(const m of out.malice){
+    if(m.affordable===false)m.utility='indisponível';
+    else if(m.id==='tiny-stabs'&&m.potentialGross===0||m.id==='staying-power'&&m.potentialHealing===0)m.utility='sem benefício identificado';
+    else if(m.id==='goblin-mode'&&m.observedThisRound)m.utility='conferir uso anterior';
+    else m.utility='situacional';
+    if(m.id==='exploit-opening'){
+      const holders=new Set(m.holders.map(t=>t.id));const comparisons=[];
+      for(const c of [...rows,...(advisor.activeCandidates??[])].filter(c=>holders.has(c.actorId)&&c.spatial?.status==='path-found'&&c.legality?.budget?.status==='legal').slice(0,60)){
+        const t=enemies.find(t=>t.id===c.actorId),h=opponents.find(t=>t.id===c.targetId),a=t?.actor.abilities?.find(a=>a.id===c.abilityId);
+        if(!a||!h||!finite(c.estimate?.expectedNet)||!c.rollExtras||c.estimate.unknown?.length||!c.estimate.modifiers?.complete)continue;
+        const edge=h.actor.status?.length?2:1;
+        const e=evaluatePreparedAttack(t.actor,h.actor,a,c.rollExtras.edge+edge,c.rollExtras.bane);
+        if(!finite(e?.expectedNet)||e.unknown?.length)continue;
+        comparisons.push({actor:c.actor,target:c.target,ability:c.ability,base:c.estimate.expectedNet,withEdge:e.expectedNet,edge,gain:Math.round((e.expectedNet-c.estimate.expectedNet)*100)/100,combinedCost:c.cost+m.cost,affordable:out.pool===null?null:c.cost+m.cost<=out.pool});
+      }
+      m.marginal=comparisons.sort((a,b)=>b.gain-a.gain).slice(0,6);m.marginalNote='Variação de dano líquido direto em um ataque independente, sem simular outras ações, condições ou Free Strike fixo; não presume efeito aplicado. Baixo ganho direto: até 1 de dano médio nas opções acessíveis da amostra (heurística, não regra). Não acumular opções.';
+      if(m.affordable===true&&m.marginal.length&&m.marginal.filter(x=>x.affordable===true).length&&m.marginal.filter(x=>x.affordable===true).every(x=>x.gain<=1))m.utility='baixo ganho direto na amostra';
+    }
+  }
   out.effects=goblinBeneficiaries.filter(t=>finite(t.speed)&&finite(t.rawSpeed)&&t.speed!==t.rawSpeed).map(t=>({id:t.id,name:t.name,preparedSpeed:t.speed,rawSpeed:t.rawSpeed,note:'Speed preparada diferente da base; origem e duração não inferidas.'}));
   if(seen('Goblin Mode'))out.notes.push('Uso/confirmação de Goblin Mode observado neste round; não prova aplicação. Use Speed preparada e confira repetição antes de gastar novamente.');
   if(seen('Get Reckless!'))out.notes.push('Get Reckless! observado neste round; Edge/proteção não são presumidos nem adicionados ao dano coletivo.');

@@ -1,6 +1,6 @@
 // Read-only consistency check of the next pinned step. Never replaces the script.
 // Native prepared speed is evidence, not proof of a legal movement allowance.
-import {remainingBudget,stepSlot,candidateActions} from './turn-state.mjs';
+import {remainingBudget,stepSlot,candidateActions,pendingSteps,completedSteps} from './turn-state.mjs';
 import {creatureState} from './rules.mjs';
 const finite=Number.isFinite;
 const same=(a,b)=>a?.elevation!=null&&a.elevation===b?.elevation&&(a.levelId??null)===(b.levelId??null);
@@ -32,8 +32,9 @@ export function checkConsistency(r,spatial){
   const finish=()=>{out.status=out.messages.some(x=>x.status==='conflict')?'conflict':out.messages.some(x=>x.status==='review')?'review':out.messages.some(x=>x.status==='unknown')?'unknown':out.messages.some(x=>x.status==='compatible')?'compatible':'unknown';return out;};
   if(!t?.actor){add('conflict','Criatura ausente.');return finish();}
   if(finite(t.actor.stamina)&&t.actor.stamina<=0||t.actor.status?.some(x=>['dead','unconscious'].includes(x))){add('conflict','Criatura possivelmente incapacitada.');return finish();}
-  const pending=p.steps.slice(l.cursor);
+  const pending=pendingSteps(l);
   if(remainingBudget(t,s,pending.map(x=>x.slot??stepSlot(x)).filter(x=>['main','defend','move','maneuver'].includes(x))).status==='illegal')add('conflict','Orçamento registrado incompatível com etapas pendentes.');
+  if(r.actionReconciliation?.movement?.events)add('review','Há deslocamentos não reconciliados na ativação. Classifique-os antes de assumir um novo orçamento de movimento.');
   const currentCheck=r.executionVerification?.current?.steps?.[l.cursor]?.checks??[];
   const invoked=currentCheck.some(c=>c.kind==='ability'&&c.status==='consistent');
   const m=currentCheck.find(c=>c.kind==='movement');
@@ -42,17 +43,17 @@ export function checkConsistency(r,spatial){
   if(finite(next.cost)&&next.cost>0&&(!finite(r.malice?.value)||r.malice.value<next.cost))add('review','Saldo atual não cobre o custo da próxima etapa; pode já ter sido gasto.');
   const restrictions=t.actor.prepared?.restrictions,ability=resolveAbility(t,next);
   if(restrictions?.types?.includes(slot==='defend'?'main':slot)||restrictions?.dsids?.includes(ability?.dsid))add('conflict','Restrição preparada para a próxima ação.');
-  const previousChecks=(r.executionVerification?.current?.steps??[]).slice(0,l.cursor).flatMap(x=>x.checks??[]);
+  const previousChecks=(r.executionVerification?.current?.steps??[]).filter((x,i)=>x.confirmed||!l.stepStates&&i<l.cursor).flatMap(x=>x.checks??[]);
   if(previousChecks.some(c=>c.kind==='movement'&&c.possibleExcessObserved))add('review','Etapa anterior excedeu a Speed observada estável; confira o deslocamento e os efeitos antes de prosseguir.');
-  const priorBoost=p.steps.slice(0,l.cursor).some(x=>x.name==='Goblin Mode');
+  const priorBoost=completedSteps(l).some(x=>x.name==='Goblin Mode');
   if(priorBoost&&finite(p.initialSpeed)&&finite(t.actor.speed)&&t.actor.speed<p.initialSpeed+2)add('review','Speed preparada '+t.actor.speed+' abaixo da premissa simulada '+(p.initialSpeed+2)+'. Confira Goblin Mode e modificadores atuais.');
-  const goal=p.spatial?.advancePath?.at(-1),advanceDone=p.steps.slice(0,l.cursor).some(x=>(x.slot??stepSlot(x))==='move');
+  const goal=p.spatial?.advancePath?.at(-1),advanceDone=completedSteps(l).some(x=>(x.slot??stepSlot(x))==='move');
   if(advanceDone&&goal&&!at(t,goal))out.routeDeviation=true;
   if(slot==='move'){
     const cost=p.spatial?.advanceCost??(p.spatial?.chargeCost>0?null:p.spatial?.totalCost);
     if(finite(cost)&&finite(t.actor.speed)&&cost>t.actor.speed)add('review','Custo original do Advance '+cost+' excede Speed preparada '+t.actor.speed+'. Não assuma o bônus simulado.');
     if(m?.possibleExcessObserved)add('review','Deslocamento amostrado excede a Speed observada estável em '+m.observedExcess+' squares; confirme outras formas de movimento.');
-    const moved=m?.events>0||p.initialPosition!=null&&t.cells?.map(q=>q.i+','+q.j).sort().join(';')!==p.initialPosition;
+    const moved=r.actionReconciliation?.movement?.events>0||m?.events>0||p.initialPosition!=null&&t.cells?.map(q=>q.i+','+q.j).sort().join(';')!==p.initialPosition;
     if(moved){add('unknown','Movimento já observado. Não recalcular um Advance inteiro como se estivesse intacto; confirme custo restante no Foundry.');return finish();}
     if(!finite(cost))add('unknown','Advance sem custo de rota calculado.');
     const attack=pending.slice(1).find(x=>(x.slot??stepSlot(x))==='main'&&x.name!=='Defend');

@@ -15,13 +15,13 @@ function frame(r,limit){
     stamina:number(t.actor?.stamina),temporary:number(t.actor?.temporary),speed:number(t.actor?.speed),
     conditions:Array.isArray(t.actor?.status)?[...new Set(t.actor.status)].sort():null
   })).sort((a,b)=>a.id.localeCompare(b.id));
-  return {context:context(r.combat),malice:number(r.malice?.value),partial:source.length>limit||r.memoryPartial===true||(r.errors??[]).some(e=>e.scope==='token'||e.scope==='combat'),tokens};
+  return {context:context(r.combat),squareGrid:r.scene?.grid?.isSquare??null,malice:number(r.malice?.value),partial:source.length>limit||r.memoryPartial===true||(r.errors??[]).some(e=>e.scope==='token'||e.scope==='combat'),tokens};
 }
 function activation(s){return s?{key:s.key,serial:s.serial,actorId:s.actorId,name:s.name,round:s.round}:null;}
 const delta=(a,b)=>a===null||b===null?null:b-a;
 export class CombatMemory{
   constructor({limits={},now=()=>new Date().toISOString()}={}){
-    this.limits={...MEMORY_LIMITS,...limits};this.now=now;this.sessions=[];this.active=null;this.sequence=0;this.droppedSessions=0;this.errors=0;this.warningKey=null;this.source='initial';this.pendingFrame=null;
+    this.limits={...MEMORY_LIMITS,...limits};this.now=now;this.sessions=[];this.active=null;this.sequence=0;this.droppedSessions=0;this.errors=0;this.warningKey=null;this.consistencyKey=null;this.reconciliationKey=null;this.source='initial';this.pendingFrame=null;
   }
   push(type,data={},state=null){
     const s=this.active;if(!s)return;
@@ -68,7 +68,7 @@ export class CombatMemory{
       const old=prev.get(id);
       if(!old){if(!a.partial)emit('TOKEN_OBSERVED',{tokenId:id,name:t.name,after:t});continue;}
       const base={tokenId:id,name:t.name};
-      if(!eq(old.position,t.position))emit('POSITION_CHANGED',{...base,before:old.position,after:t.position});
+      if(!eq(old.position,t.position))emit('POSITION_CHANGED',{...base,before:old.position,after:t.position,observedSpeed:{before:old.speed,after:t.speed},squareGrid:a.squareGrid===true&&b.squareGrid===true,partial:a.partial||b.partial});
       if(old.stamina!==t.stamina||old.temporary!==t.temporary)emit('STAMINA_CHANGED',{...base,before:{stamina:old.stamina,temporary:old.temporary},after:{stamina:t.stamina,temporary:t.temporary},delta:delta(old.stamina,t.stamina),temporaryDelta:delta(old.temporary,t.temporary)});
       if(old.speed!==t.speed||!eq(old.conditions,t.conditions))emit('ACTOR_STATE_CHANGED',{...base,before:{speed:old.speed,conditions:old.conditions},after:{speed:t.speed,conditions:t.conditions}});
     }
@@ -78,13 +78,18 @@ export class CombatMemory{
   turnEvent(type,state,data={}){
     const edge=type==='ACTIVATION_STARTED'?this.pendingFrame:type==='ACTIVATION_ENDED'?this.active?.latest:null;
     if(edge)data={...data,observedBoundary:{context:edge.context,malice:edge.malice,actor:edge.tokens.find(t=>t.id===state.actorId)??null,partial:edge.partial,kind:type==='ACTIVATION_STARTED'?'first-observed':'last-observed'}};
-    if(['PLAN_SELECTED','STEP_CONFIRMED','RECORD_UNDONE','PLAN_ABANDONED','PLAN_RELEASED','ACTIVATION_ENDED'].includes(type)&&this.active?.latest){
+    if(['PLAN_SELECTED','STEP_CONFIRMED','STEP_SKIPPED','ACTION_RECORDED','ACTION_RECONCILED','RECORD_UNDONE','PLAN_ABANDONED','PLAN_RELEASED','ACTIVATION_ENDED'].includes(type)&&this.active?.latest){
       const p=state.locked?.plan??data.plan,ids=new Set([state.actorId,p?.targetId,...(p?.verificationSpec?.speedTargets??[]).map(t=>t.id),...(p?.beneficiaries??[]).map(t=>t.id)]);
       const frame=this.active.latest;
       data={...data,verificationFrame:{malice:frame.malice,partial:frame.partial,tokens:frame.tokens.filter(t=>ids.has(t.id))}};
     }
     this.push(type,data,state);
-    if(type==='ACTIVATION_STARTED'||type==='ACTIVATION_ENDED'||type==='PLAN_SELECTED'||type==='PLAN_ABANDONED'||type==='PLAN_RELEASED')this.warningKey=null;
+    if(type==='ACTIVATION_STARTED'||type==='ACTIVATION_ENDED'||type==='PLAN_SELECTED'||type==='PLAN_ABANDONED'||type==='PLAN_RELEASED'){this.warningKey=null;this.consistencyKey=null;}
+  }
+  assessments(state,consistency,reconciliation){
+    if(!state)return;
+    if(state.locked&&consistency){const summary={index:consistency.index,step:consistency.step,status:consistency.status,messages:consistency.messages,routeDeviation:consistency.routeDeviation,geometryCompatible:consistency.geometryCompatible??null,alternatives:consistency.alternatives.map(x=>({name:x.name,target:x.target,destination:x.route?.destination??null,totalCost:x.route?.totalCost??null}))};const key=JSON.stringify([state.serial,state.locked.id,summary]);if(key!==this.consistencyKey){this.consistencyKey=key;this.push('CONSISTENCY_CHANGED',{lockId:state.locked.id,assessment:summary},state);}}
+    const m=reconciliation?.movement,a=reconciliation?.abilities??[];const key=JSON.stringify([state.serial,m?.events>0,m?.possibleExcess??false,a.map(x=>x.seq)]);if(key!==this.reconciliationKey){const prior=this.reconciliationKey;this.reconciliationKey=key;if(m?.events||a.length)this.push('ACTION_UNRECONCILED',{movement:m?{events:m.events,observed:m.observed,stableSpeed:m.stableSpeed,possibleExcess:m.possibleExcess}:null,abilities:a.map(x=>({seq:x.seq,name:x.name}))},state);else if(prior&&JSON.parse(prior)[0]===state.serial)this.push('RECONCILIATION_CLEARED',{},state);}
   }
   warnings(state,checks){
     if(!state?.locked)return;

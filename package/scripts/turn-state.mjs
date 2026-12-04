@@ -14,6 +14,11 @@ export function activationIdentity(r){
   if(t?.side!=='enemy'||t.hidden||t.actorType!=='npc')return null;
   return {key:JSON.stringify([r.scene.id,c.id,c.round,c.turn,ms[0].id,t.id]),actorId:t.id,name:t.name,round:c.round};
 }
+// cursor is only the first pending index, not a completed-prefix count.
+export function stepStates(l){return l?.stepStates??(l?.plan?.steps??[]).map((_,i)=>i<(l?.cursor??0)?'completed':'pending');}
+export function pendingSteps(l){return (l?.plan?.steps??[]).filter((_,i)=>stepStates(l)[i]==='pending');}
+export function completedSteps(l){return (l?.plan?.steps??[]).filter((_,i)=>stepStates(l)[i]==='completed');}
+function refreshCursor(l){const i=l.stepStates.indexOf('pending');l.cursor=i<0?l.plan.steps.length:i;}
 export function consumedActions(s){return (s?.events??[]).filter(e=>countable.has(e.slot)).map(e=>e.slot);}
 export function extraMain(s){return (s?.events??[]).filter(e=>e.slot==='extra-main').length;}
 export function remainingBudget(t,s,actions=[]){
@@ -87,6 +92,7 @@ export class TurnTracker{
   }
   change(expected,command,data={}){
     const s=this.assert(expected),l=s.locked;let journal=null;
+    const evidence=()=>{const ids=data.evidenceSeqs??[];if(!Array.isArray(ids)||ids.some(x=>!Number.isSafeInteger(x)||x<1)||new Set(ids).size!==ids.length||ids.some(x=>s.events.some(e=>e.evidenceSeqs?.includes(x))))throw Error('Evidência inválida ou já reconciliada.');return [...ids];};
     const event=(slot,name,extra={})=>{if(!slots.has(slot))throw Error('Tipo de ação inválido.');s.events.push({slot,name,...extra});if(countable.has(slot))s.timing='closed';};
     if(command==='baseline'){
       if(s.events.length||s.baseline==='confirmed'||s.timing==='closed')throw Error('Não é possível reiniciar o orçamento de uma ativação em andamento.');
@@ -96,32 +102,39 @@ export class TurnTracker{
       if(l)throw Error('Já existe um plano fixado.');
       const p=data.plan;
       if(p?.actorId!==s.actorId||!p.steps?.length||!p.steps.every(x=>slots.has(x.slot)))throw Error('Plano incompatível com a ativação.');
-      s.locked={id:++s.nextLock,plan:copy(p),cursor:0};journal=['PLAN_SELECTED',{lockId:s.locked.id,plan:copy(p)}];
-    }else if(command==='complete'){
-      const step=l?.plan.steps[l.cursor];
-      if(!step||data.index!==l.cursor)throw Error('Etapa não corresponde à próxima ação do roteiro.');
-      event(step.slot,step.name,{lockId:l.id,index:l.cursor,plannedCost:step.cost});l.cursor++;journal=['STEP_CONFIRMED',{lockId:l.id,index:data.index,step:copy(step),cursor:l.cursor,total:l.plan.steps.length}];
+      s.locked={id:++s.nextLock,plan:copy(p),cursor:0,stepStates:p.steps.map(()=> 'pending')};journal=['PLAN_SELECTED',{lockId:s.locked.id,plan:copy(p)}];
+    }else if(['complete','reconcile','skip'].includes(command)){
+      const index=data.index,step=l?.plan.steps[index];
+      if(!step||l.stepStates[index]!=='pending'||command==='complete'&&index!==l.cursor)throw Error('Etapa não está pendente ou não corresponde à próxima ação.');
+      const outOfOrder=index!==l.cursor,skipped=command==='skip',evidenceSeqs=skipped?[]:evidence();
+      if(skipped)s.events.push({slot:'skipped',name:step.name,lockId:l.id,index});
+      else event(step.slot,step.name,{lockId:l.id,index,plannedCost:step.cost,...(data.evidenceSeqs!==undefined?{evidenceSeqs}:{}),outOfOrder});
+      l.stepStates[index]=skipped?'skipped':'completed';refreshCursor(l);
+      journal=[skipped?'STEP_SKIPPED':'STEP_CONFIRMED',{lockId:l.id,index,step:copy(step),cursor:l.cursor,total:l.plan.steps.length,stepStates:[...l.stepStates],outOfOrder,...(data.evidenceSeqs!==undefined?{evidenceSeqs}:{})}];
     }else if(command==='record'){
-      event(data.slot,data.name??data.slot,{manual:true});journal=['ACTION_RECORDED',{event:copy(s.events.at(-1))}];
+      event(data.slot,data.name??data.slot,{manual:true,evidenceSeqs:evidence()});journal=['ACTION_RECORDED',{event:copy(s.events.at(-1))}];
+    }else if(command==='dismiss'){
+      const evidenceSeqs=evidence();if(!evidenceSeqs.length)throw Error('Nenhuma evidência para classificar.');
+      s.events.push({slot:'observation',name:data.name??'Observação sem atribuição a ação',evidenceSeqs,manual:true});journal=['ACTION_RECONCILED',{event:copy(s.events.at(-1))}];
     }else if(command==='undo'){
       const prev=s.events.pop();
       if(!prev)throw Error('Nenhum registro para desfazer.');
-      if(l&&prev.lockId===l.id)l.cursor=prev.index;
-      journal=['RECORD_UNDONE',{event:copy(prev),cursor:l?.cursor??null}];
+      if(l&&prev.lockId===l.id){l.stepStates[prev.index]='pending';refreshCursor(l);}
+      journal=['RECORD_UNDONE',{event:copy(prev),cursor:l?.cursor??null,stepStates:l?[...l.stepStates]:null}];
       // Undoing a record is not evidence that the native start-of-turn window reopened.
     }else if(command==='abandon'){
       if(!l)throw Error('Nenhum plano fixado.');
-      journal=[l.cursor===l.plan.steps.length?'PLAN_RELEASED':'PLAN_ABANDONED',{lockId:l.id,cursor:l.cursor,total:l.plan.steps.length,title:l.plan.title}];s.locked=null;
+      journal=[l.cursor===l.plan.steps.length?'PLAN_RELEASED':'PLAN_ABANDONED',{lockId:l.id,cursor:l.cursor,total:l.plan.steps.length,title:l.plan.title,stepStates:[...l.stepStates]}];s.locked=null;
     }else throw Error('Comando de turno desconhecido.');
     s.revision++;if(journal)this.emit(...journal);
-    if(command==='complete'&&l.cursor===l.plan.steps.length)this.emit('PLAN_COMPLETED',{lockId:l.id,title:l.plan.title,total:l.plan.steps.length});
+    if(['complete','reconcile','skip'].includes(command)&&l.cursor===l.plan.steps.length)this.emit('PLAN_COMPLETED',{lockId:l.id,title:l.plan.title,total:l.plan.steps.length,stepStates:[...l.stepStates],skipped:l.stepStates.filter(x=>x==='skipped').length});
     return this.snapshot();
   }
-  observe({id,name,abilityId,slot}){
+  observe({id,name,abilityId,slot,category}){
     const s=this.state;
     if(!s||!id||s.observations.some(x=>x.id===id))return;
-    s.observations.push({id,name,abilityId,slot});s.observations=s.observations.slice(-20);
-    this.emit('ABILITY_OBSERVED',{id,name,abilityId,slot,confirmed:false});
+    s.observations.push({id,name,abilityId,slot,category});s.observations=s.observations.slice(-20);
+    this.emit('ABILITY_OBSERVED',{id,name,abilityId,slot,category,confirmed:false});
     // Do not mark actions spent solely because a chat message was created.
   }
 }
@@ -129,7 +142,7 @@ export function lockedChecks(report,s){
   const l=s?.locked;
   if(!l)return null;
   const p=l.plan,t=report.tokens.find(t=>t.id===s.actorId),target=report.tokens.find(t=>t.id===p.targetId);
-  const pending=p.steps.slice(l.cursor),messages=[];
+  const pending=pendingSteps(l),messages=[];
   const remainingCost=pending.reduce((n,x)=>n+x.cost,0),pool=report.malice?.value;
   if(!t||!t.actor)return {pendingCost:remainingCost,messages:['Criatura não encontrada. Não execute o roteiro.']};
   if(pending.length){
@@ -139,9 +152,9 @@ export function lockedChecks(report,s){
     if(remainingBudget(t,s,pending.map(x=>x.slot).filter(x=>countable.has(x))).status==='illegal')messages.push('As ações registradas/condições atuais conflitam com o orçamento do roteiro.');
     if(JSON.stringify([...(t.actor.status??[])].sort())!==JSON.stringify(p.initialStatus))messages.push('Condições da criatura mudaram desde a escolha; confirme a legalidade das etapas restantes.');
     // Expected movement can change speed through Goblin Mode. Show difference, never add speed twice.
-    const expectedSpeed=p.initialSpeed+(p.steps.slice(0,l.cursor).some(x=>x.name==='Goblin Mode')?2:0);
+    const expectedSpeed=p.initialSpeed+(completedSteps(l).some(x=>x.name==='Goblin Mode')?2:0);
     if(t.actor.speed!==p.initialSpeed&&t.actor.speed!==expectedSpeed)messages.push('Speed mudou desde a escolha. Confira custos do caminho pendente.');
-    const next=pending[0],advanceDone=p.steps.slice(0,l.cursor).some(x=>x.slot==='move');
+    const next=pending[0],advanceDone=completedSteps(l).some(x=>x.slot==='move');
     const plannedPosition=advanceDone?p.spatial?.advancePath?.at(-1):null;
     if(plannedPosition&&at(t)!==plannedPosition.i+','+plannedPosition.j&&!(next.name.includes('Charge')&&p.spatial?.chargePath?.some(q=>at(t)===q.i+','+q.j)))messages.push('Posição atual diverge do destino original do Advance.');
     else if(!advanceDone&&at(t)!==p.initialPosition&&!(next.slot==='move'&&p.spatial?.advancePath?.some(q=>at(t)===q.i+','+q.j))&&!(next.name.includes('Charge')&&p.spatial?.chargePath?.some(q=>at(t)===q.i+','+q.j)))messages.push('Posição atual mudou. Pode ser movimento já realizado; confirme a etapa ou revise o caminho.');
