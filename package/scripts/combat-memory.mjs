@@ -10,7 +10,7 @@ function frame(r,limit){
   const ids=new Set((r.combat?.combatants??[]).map(c=>c.tokenId));
   const source=(r.tokens??[]).filter(t=>ids.has(t.id));
   const tokens=source.slice(0,limit).map(t=>({
-    id:t.id,name:t.name,side:t.side,
+    id:t.id,name:t.name,side:t.side,hidden:!!t.hidden,organization:t.actor?.organization??null,defeated:(r.combat?.combatants??[]).some(c=>c.tokenId===t.id&&c.defeated===true),
     position:{x:number(t.x),y:number(t.y),elevation:number(t.elevation),levelId:t.levelId??null,cells:(t.cells??[]).slice(0,400).map(p=>({i:p.i,j:p.j})).sort((a,b)=>a.i-b.i||a.j-b.j)},
     stamina:number(t.actor?.stamina),temporary:number(t.actor?.temporary),speed:number(t.actor?.speed),
     conditions:Array.isArray(t.actor?.status)?[...new Set(t.actor.status)].sort():null
@@ -78,8 +78,8 @@ export class CombatMemory{
   turnEvent(type,state,data={}){
     const edge=type==='ACTIVATION_STARTED'?this.pendingFrame:type==='ACTIVATION_ENDED'?this.active?.latest:null;
     if(edge)data={...data,observedBoundary:{context:edge.context,malice:edge.malice,actor:edge.tokens.find(t=>t.id===state.actorId)??null,partial:edge.partial,kind:type==='ACTIVATION_STARTED'?'first-observed':'last-observed'}};
-    if(['PLAN_SELECTED','STEP_CONFIRMED','STEP_SKIPPED','ACTION_RECORDED','ACTION_RECONCILED','RECORD_UNDONE','PLAN_ABANDONED','PLAN_RELEASED','ACTIVATION_ENDED'].includes(type)&&this.active?.latest){
-      const p=state.locked?.plan??data.plan,ids=new Set([state.actorId,p?.targetId,...(p?.verificationSpec?.speedTargets??[]).map(t=>t.id),...(p?.beneficiaries??[]).map(t=>t.id)]);
+    if(['PLAN_SELECTED','STEP_CONFIRMED','STEP_SKIPPED','ACTION_RECORDED','ACTION_RECONCILED','ACTION_EXTENDED','TARGET_DECLARED','RECORD_UNDONE','PLAN_ABANDONED','PLAN_RELEASED','ACTIVATION_ENDED'].includes(type)&&this.active?.latest){
+      const p=state.locked?.plan??data.plan,ids=new Set([state.actorId,p?.targetId,data.target?.id,data.targetId,...(p?.verificationSpec?.speedTargets??[]).map(t=>t.id),...(p?.beneficiaries??[]).map(t=>t.id)]);
       const frame=this.active.latest;
       data={...data,verificationFrame:{malice:frame.malice,partial:frame.partial,tokens:frame.tokens.filter(t=>ids.has(t.id))}};
     }

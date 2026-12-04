@@ -67,8 +67,8 @@ export function groupTactics(report,advisor){
     const capacity=finite(h.actor.temporary)?h.actor.stamina+Math.max(0,h.actor.temporary):null;
     out.focus.push({targetId:h.id,target:h.name,stamina:h.actor.stamina,temporary:h.actor.temporary??null,...a,freeDamage:free.damage,freeChoices:free.choices,incrementalDamage:Math.round((a.damage-free.damage)*100)/100,remainingMalice:out.futurePool===null?null:out.futurePool-a.cost,coverage:capacity!==null&&capacity>0?a.damage/capacity:null});
   }
-  out.focus.sort((a,b)=>b.choices.length-a.choices.length||b.damage-a.damage||a.cost-b.cost||a.target.localeCompare(b.target));
-  const focus=out.focus[0];out.equivalentFocus=focus?out.focus.filter(x=>x.choices.length===focus.choices.length&&x.damage===focus.damage&&x.cost===focus.cost).map(x=>({id:x.targetId,name:x.target})):[];
+  out.focus.sort((a,b)=>b.choices.length-a.choices.length||b.damage-a.damage||a.cost-b.cost||(b.coverage??-1)-(a.coverage??-1)||a.target.localeCompare(b.target));
+  const focus=out.focus[0];out.focusTieBreak='Maior fração da Stamina + temporária atual sob dano equivalente; não mede ameaça.';out.equivalentFocus=focus?out.focus.filter(x=>x.choices.length===focus.choices.length&&x.damage===focus.damage&&x.cost===focus.cost).map(x=>({id:x.targetId,name:x.target})):[];
   const byFocus=new Map((focus?.choices??[]).map(r=>[r.actorId,r]));
   // Support must precede its beneficiaries, but effects remain conditional.
   const plans=(advisor.futurePlans??[]).filter(p=>ids.has(p.actorId)&&finite(p.cost)&&p.cost>=0&&(p.cost===0||out.futurePool!==null&&p.cost<=out.futurePool));

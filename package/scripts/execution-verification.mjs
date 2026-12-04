@@ -1,5 +1,7 @@
 // Observational comparison, never proof of causality, action legality or consumption.
 // Sequence numbers, not chat timestamps, define windows. No world mutation.
+import {checkTurnBudget} from './rules.mjs';
+import {advanceRecords,consumedActions,extraMain} from './turn-state.mjs';
 const finite=Number.isFinite;
 const num=x=>finite(x)?x:null;
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -72,7 +74,7 @@ export function verifyPlan(selection,events,{cursor=0,frame=null,partial=false,s
   for(const e of scoped){
     if(e.type==='STEP_CONFIRMED'&&e.lockId===selection.lockId)confirmed.set(e.index,e);
     if(e.type==='STEP_SKIPPED'&&e.lockId===selection.lockId)skipped.set(e.index,e);
-    if(e.type==='RECORD_UNDONE'&&e.event?.lockId===selection.lockId){confirmed.delete(e.event.index);skipped.delete(e.event.index);}
+    if(e.type==='RECORD_UNDONE'&&e.event?.lockId===selection.lockId&&e.event.slot!=='target'){confirmed.delete(e.event.index);skipped.delete(e.event.index);}
   }
   const decisions=[...confirmed.values(),...skipped.values()].sort((a,b)=>a.seq-b.seq);
   const endpoint=cursor===steps.length&&steps.length?decisions.at(-1)?.verificationFrame??frame:frame;
@@ -85,7 +87,8 @@ export function verifyPlan(selection,events,{cursor=0,frame=null,partial=false,s
   const movementSteps=steps.map((s,i)=>({i,cost:plannedMove(p,s),cap:moveCap(p,s,i)})).filter(x=>x.cost!==null);
   const cap=movementSteps.length&&movementSteps.every(x=>x.cap!==null)?movementSteps.reduce((n,x)=>n+x.cap,0):null;
   const quality=!partial&&!undone&&!!baseline&&!!endpoint&&baseline.partial!==true&&endpoint.partial!==true;
-  const claims=new Map();for(const e of scoped){if(e.type==='STEP_CONFIRMED')for(const id of e.evidenceSeqs??[])claims.set(id,e.seq);if(['ACTION_RECORDED','ACTION_RECONCILED'].includes(e.type))for(const id of e.event?.evidenceSeqs??[])claims.set(id,e.seq);if(e.type==='RECORD_UNDONE')for(const id of e.event?.evidenceSeqs??[])claims.delete(id);}
+  const extensionIds=new Map();for(const e of scoped){if(e.type==='ACTION_EXTENDED'){const i=e.event?.actionIndex;if(!extensionIds.has(i))extensionIds.set(i,new Set());for(const id of e.event.evidenceSeqs??[])extensionIds.get(i).add(id);}if(e.type==='RECORD_UNDONE'&&e.event?.slot==='extension')for(const id of e.event.evidenceSeqs??[])extensionIds.get(e.event.actionIndex)?.delete(id);}
+  const claims=new Map();for(const e of scoped){if(e.type==='STEP_CONFIRMED')for(const id of e.evidenceSeqs??[])claims.set(id,e.seq);if(['ACTION_RECORDED','ACTION_RECONCILED','ACTION_EXTENDED'].includes(e.type))for(const id of e.event?.evidenceSeqs??[])claims.set(id,e.seq);if(e.type==='RECORD_UNDONE')for(const id of e.event?.evidenceSeqs??[])claims.delete(id);}
   const boundaries=scoped.filter(e=>['STEP_CONFIRMED','STEP_SKIPPED','ACTION_RECORDED','ACTION_RECONCILED','RECORD_UNDONE'].includes(e.type));
   const results=steps.map((s,i)=>{
     const conf=confirmed.get(i),done=!!conf,next=i===cursor&&status==='active'&&!skipped.has(i);
@@ -117,11 +120,15 @@ export function verifyPlan(selection,events,{cursor=0,frame=null,partial=false,s
     }
     if(s.name==='Defend')checks.push(check('effect',done?'unknown':'pending','Double Bane defensivo não verificado pela invocação da habilidade. Confirme aplicação e duração.'));
     if(s.name==='Get Reckless!')checks.push(check('effect',done?'unknown':'pending','Edge nos aliados e proteção opcional não são verificáveis pelo saldo ou carta de habilidade. Confirme os efeitos.'));
+    if(conf?.target){const g=conf.targetGeometry;checks.push(check('target',g?.status==='conflict'?'divergence':'unknown',(conf.target.changed?'Alvo declarado diferente do original. ':'')+'Geometria na confirmação: '+(g?.status??'desconhecida')+'. '+(g?.note??'Alvo real não verificado.'),{target:conf.target,geometry:g??null}));}
+    const assessment=scoped.filter(e=>e.type==='CONSISTENCY_CHANGED'&&e.lockId===selection.lockId&&e.assessment?.index===i&&(!conf||e.seq<conf.seq)).at(-1)?.assessment;
+    if(done&&assessment?.status==='conflict')checks.push(check('historical-conflict','divergence','Última avaliação antes da confirmação registrou conflito; a confirmação não prova resolução.',{messages:assessment.messages}));
     if(plannedMove(p,s)!==null){
-      const moveWindow=Array.isArray(conf?.evidenceSeqs)?scoped.filter(e=>conf.evidenceSeqs.includes(e.seq)&&e.type==='POSITION_CHANGED'):window.filter(e=>!claims.has(e.seq)||claims.get(e.seq)===conf?.seq);
+      const assignedIds=[...(conf?.evidenceSeqs??[]),...(extensionIds.get(conf?.actionIndex)??[])];
+      const moveWindow=Array.isArray(conf?.evidenceSeqs)?scoped.filter(e=>assignedIds.includes(e.seq)&&e.type==='POSITION_CHANGED'):window.filter(e=>!claims.has(e.seq)||claims.get(e.seq)===conf?.seq);
       const m=movementEvidence(moveWindow,p.actorId),max=moveCap(p,s,i),planned=plannedMove(p,s);
       const goal=slot(s)==='move'?cell(p.spatial?.advancePath?.at(-1)):cell(p.spatial?.chargePath?.at(-1));
-      const actual=position(frameToken(boundary,p.actorId)?.position)??m.last;
+      const actual=m.last??position(frameToken(boundary,p.actorId)?.position);
       const off=goal&&actual?!eq(goal,actual):null;
       const startSpeed=stateAt(priorFrame,p.actorId),endSpeed=stateAt(boundary,p.actorId);
       const speedChanges=window.filter(e=>e.type==='ACTOR_STATE_CHANGED'&&e.tokenId===p.actorId&&e.before?.speed!==e.after?.speed);
@@ -136,7 +143,10 @@ export function verifyPlan(selection,events,{cursor=0,frame=null,partial=false,s
     }
     return {index:i,name:s.name,confirmed:done,state:done?'completed':'pending',status:done?flags(checks.length?checks:[check('execution','unknown','Sem evidência mecânica específica.')]):'pending',checks};
   });
-  const targetDeltas=scoped.filter(e=>e.type==='STAMINA_CHANGED'&&e.tokenId===p.targetId).map(e=>({seq:e.seq,delta:e.delta,temporaryDelta:e.temporaryDelta}));
+  const declaredTargets=[...confirmed.values()].filter(e=>e.target).map(e=>({index:e.index,...e.target,geometry:e.targetGeometry??null}));
+  const ids=new Set([p.targetId,...declaredTargets.map(t=>t.id)]);
+  const otherStamina=scoped.filter(e=>e.type==='STAMINA_CHANGED'&&!ids.has(e.tokenId)).map(e=>({seq:e.seq,tokenId:e.tokenId,name:e.name,delta:e.delta,temporaryDelta:e.temporaryDelta}));
+  const targetDeltas=scoped.filter(e=>e.type==='STAMINA_CHANGED'&&ids.has(e.tokenId)).map(e=>({seq:e.seq,tokenId:e.tokenId,name:e.name,delta:e.delta,temporaryDelta:e.temporaryDelta}));
   const completed=confirmed.size+skipped.size===steps.length&&steps.length>0;
   const aggregateCost=resourceCheck(confirmedCost,aggregate,completed,quality);
   const movementOver=cap!==null&&overallMove.observed>cap&&isGeometrySupported(p);
@@ -147,7 +157,7 @@ export function verifyPlan(selection,events,{cursor=0,frame=null,partial=false,s
   const observedOver=unassignedExcess||results.some(s=>s.checks?.some(c=>c.kind==='movement'&&c.possibleExcessObserved));
   const movementWarning=observedOver?'Deslocamento amostrado excede a Speed registrada estável se for um único movimento; confirmar tipo de movimento e efeitos.':movementOver?'Deslocamento total observado excede o orçamento simulado; confirme movimentos adicionais.':null;
   const overall=flags([aggregateCost,...results.filter(x=>x.confirmed).map(x=>({status:x.status})),...(movementOver||observedOver?[{status:'divergence'}]:[]),...(!quality?[{status:'unknown'}]:[])]);
-  return {schema:1,serial:selection.activation?.serial,lockId:selection.lockId,actorId:p.actorId,title:p.title,status:completed?(skipped.size?'resolved':'completed'):status,cursor,completedCount:confirmed.size,skippedCount:skipped.size,total:steps.length,quality:quality?'sampled':'partial-or-corrected',verdict:completed?overall:'pending',steps:results,malice:{...aggregate,plannedTotal,confirmedCost,status:aggregateCost.status},movement:{...overallMove,geometrySupported:isGeometrySupported(p),plannedCost:movementSteps.length?movementSteps.reduce((n,x)=>n+x.cost,0):null,simulatedCap:cap,possibleExcess:movementOver,possibleExcessObserved:observedOver,unassigned:{...unassigned,stableSpeed:unassignedCap,possibleExcess:unassignedExcess},warning:movementWarning},target:{id:p.targetId??null,expectedDamage:num(p.directDamage),staminaChanges:targetDeltas,causality:'unassigned'},notes:['Janelas entre confirmações são temporais, não causais. Valores podem incluir eventos alheios, atrasos e amostras perdidas.','Compatível significa apenas evidência observada compatível; não garante execução integral ou legalidade.']};
+  return {schema:1,serial:selection.activation?.serial,lockId:selection.lockId,actorId:p.actorId,title:p.title,status:completed?(skipped.size?'resolved':'completed'):status,cursor,completedCount:confirmed.size,skippedCount:skipped.size,total:steps.length,quality:quality?'sampled':'partial-or-corrected',verdict:completed?overall:'pending',steps:results,malice:{...aggregate,plannedTotal,confirmedCost,status:aggregateCost.status},movement:{...overallMove,geometrySupported:isGeometrySupported(p),plannedCost:movementSteps.length?movementSteps.reduce((n,x)=>n+x.cost,0):null,simulatedCap:cap,possibleExcess:movementOver,possibleExcessObserved:observedOver,unassigned:{...unassigned,stableSpeed:unassignedCap,possibleExcess:unassignedExcess},warning:movementWarning},target:{id:p.targetId??null,declaredTargets,otherStamina,expectedDamage:num(p.directDamage),staminaChanges:targetDeltas,causality:'unassigned'},notes:['Janelas entre confirmações são temporais, não causais. Valores podem incluir eventos alheios, atrasos e amostras perdidas.','Compatível significa apenas evidência observada compatível; não garante execução integral ou legalidade.']};
 }
 // Replay retained journal. Freeze at final confirmation, reopen on undo; never
 // mix an abandoned plan or another activation with the currently pinned plan.
@@ -165,7 +175,7 @@ export function deriveExecution(memory,state){
       if(!active)continue;
       if(e.activation?.serial!==active.selection.activation?.serial)continue;
       const lock=active.selection.lockId;
-      if(e.type==='RECORD_UNDONE'&&e.event?.lockId===lock){active.undone=true;active.frozen=false;active.cursor=e.cursor??Math.max(0,active.cursor-1);active.frame=e.verificationFrame??active.frame;}
+      if(e.type==='RECORD_UNDONE'&&e.event?.lockId===lock&&e.event.slot!=='target'){active.undone=true;active.frozen=false;active.cursor=e.cursor??Math.max(0,active.cursor-1);active.frame=e.verificationFrame??active.frame;}
       if(!active.frozen)active.events.push(e);
       if(['STEP_CONFIRMED','STEP_SKIPPED'].includes(e.type)&&e.lockId===lock){active.cursor=e.cursor;active.frame=e.verificationFrame??active.frame;if(e.cursor===e.total)active.frozen=true;}
       if((e.type==='PLAN_ABANDONED'||e.type==='PLAN_RELEASED')&&e.lockId===lock)finish(e.type==='PLAN_RELEASED'?'released':'abandoned',e.verificationFrame);
@@ -200,8 +210,13 @@ export function activationSummaries(memory,state){
       const lastComplete=events.findLast(e=>e.type==='PLAN_COMPLETED');
       const claimed=new Set((ledger?.events??[]).flatMap(e=>e.evidenceSeqs??[]));
       const unassignedRows=events.filter(e=>e.type==='POSITION_CHANGED'&&e.tokenId===actorId&&!claimed.has(e.seq));const unassigned=movementEvidence(unassignedRows,actorId);const speeds=unassignedRows.flatMap(e=>[e.observedSpeed?.before,e.observedSpeed?.after]);const stableSpeed=!s.droppedEvents&&!memory.errors&&!!ledger&&!unassigned.unknown&&unassignedRows.length&&unassignedRows.every(e=>e.squareGrid===true&&!e.partial)&&speeds.every(finite)&&new Set(speeds).size===1?speeds[0]:null;
+      const organization=live?s.latest?.tokens?.find(t=>t.id===actorId)?.organization:events.findLast(e=>e.type==='ACTIVATION_ENDED')?.observedBoundary?.actor?.organization;
+      const budget=ledger&&organization?checkTurnBudget({organization:organization==='minion'?'minion':'normal',actions:consumedActions(ledger),extraMain:extraMain(ledger),conditions:[]}):{status:'unknown',reason:'Organização ou registro indisponível'};
+      const advances=advanceRecords(ledger).map(a=>{const rows=events.filter(e=>a.evidenceSeqs.includes(e.seq)&&e.type==='POSITION_CHANGED'&&e.tokenId===actorId),m=movementEvidence(rows,actorId),speeds=rows.flatMap(e=>[e.observedSpeed?.before,e.observedSpeed?.after]);const stableSpeed=!s.droppedEvents&&!memory.errors&&!m.unknown&&rows.length&&rows.every(e=>e.squareGrid===true&&!e.partial)&&speeds.every(finite)&&new Set(speeds).size===1?speeds[0]:null;return {...a,...m,stableSpeed,possibleExcess:stableSpeed!==null&&m.observed>stableSpeed,excess:stableSpeed===null?null:Math.max(0,m.observed-stableSpeed)};});
+      const historicalConflicts=events.filter(e=>e.type==='CONSISTENCY_CHANGED'&&e.assessment?.status==='conflict').map(e=>({seq:e.seq,lockId:e.lockId,index:e.assessment.index,step:e.assessment.step,messages:e.assessment.messages}));
+      const targets=(ledger?.events??[]).filter(e=>e.target).map(e=>({lockId:e.lockId,index:e.index,...e.target,geometry:e.targetGeometry??null}));
       const after=lastComplete?movementEvidence(events.filter(e=>e.seq>lastComplete.seq),actorId):null;
-      return {serial,actorId,name:events[0].activation.name,round:events[0].activation.round,active:!!live,quality:s.droppedEvents||memory.errors||!ledger?'partial':'sampled',confirmedActions:ledger?.events?.filter(e=>!['skipped','observation'].includes(e.slot))??null,movement:m,unassignedMovement:{...unassigned,stableSpeed,possibleExcess:stableSpeed!==null&&unassigned.observed>stableSpeed,excess:stableSpeed===null?null:Math.max(0,unassigned.observed-stableSpeed)},afterLastCompletion:after};
+      return {serial,actorId,name:events[0].activation.name,round:events[0].activation.round,active:!!live,quality:s.droppedEvents||memory.errors||!ledger?'partial':'sampled',budget:{...budget,note:'Orçamento estrutural das ações registradas, sem aplicar retroativamente condições atuais. Timing, ações não registradas e concessões especiais exigem adjudicação.'},advances,historicalConflicts,targets,confirmedActions:ledger?.events?.filter(e=>!['skipped','observation','extension','target'].includes(e.slot))??null,movement:m,unassignedMovement:{...unassigned,stableSpeed,possibleExcess:stableSpeed!==null&&unassigned.observed>stableSpeed,excess:stableSpeed===null?null:Math.max(0,unassigned.observed-stableSpeed)},afterLastCompletion:after};
     });
     sessions.push({sessionId:s.id,activations});
   }

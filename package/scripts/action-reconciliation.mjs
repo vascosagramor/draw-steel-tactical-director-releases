@@ -1,6 +1,6 @@
 // Director-mediated association of retained observations, never automatic action consumption.
 import {movementEvidence} from './execution-verification.mjs';
-import {stepStates} from './turn-state.mjs';
+import {stepStates,advanceRecords} from './turn-state.mjs';
 const finite=Number.isFinite;
 export function matchesAbility(step,event){
   return !!step&&(step.abilityId?step.abilityId===event.abilityId:(step.abilityName??step.name)===event.name);
@@ -25,7 +25,7 @@ export function deriveReconciliation(memory,state){
   const pending=steps.map((s,index)=>({s,index})).filter(x=>states[x.index]==='pending');
   const abilities=rows.filter(e=>e.type==='ABILITY_OBSERVED').map(e=>({seq:e.seq,name:e.name,abilityId:e.abilityId,slot:e.slot,category:e.category,recordableSlot:observedSlot(e),matchingSteps:pending.filter(x=>matchesAbility(x.s,e)).map(x=>x.index)}));
   const moveSteps=pending.filter(x=>x.s.slot==='move'||x.s.slot==='main'&&(x.s.name.startsWith('Charge + ')||x.s.name==='Charge (Melee Free Strike)')).map(x=>x.index);
-  return {schema:1,serial:state.serial,lockId:l?.id??null,partial,movement,abilities,moveSteps};
+  return {schema:1,serial:state.serial,lockId:l?.id??null,partial,movement,abilities,moveSteps,extendable:advanceRecords(state).map(x=>({actionIndex:x.index,name:x.name,lockId:x.lockId,stepIndex:x.stepIndex,observed:movementEvidence(events.filter(e=>x.evidenceSeqs.includes(e.seq)),state.actorId).observed}))};
 }
 // Exact event IDs from the rendered proposal must still match live evidence.
 export function evidenceForStep(reconciliation,state,index,{includeMovement=false}={}){

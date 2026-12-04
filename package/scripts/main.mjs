@@ -1,9 +1,9 @@
 import {deriveReconciliation,evidenceForStep,validateEvidence} from './action-reconciliation.mjs';
-import {checkConsistency} from './tactical-consistency.mjs';
+import {checkConsistency,confirmationGeometry} from './tactical-consistency.mjs';
 import {groupTactics} from './group-tactics.mjs';
 import {deriveExecution,activationSummaries} from './execution-verification.mjs';
 import {CombatMemory} from './combat-memory.mjs';
-import {TurnTracker,planForChoice,planAllowed,lockedChecks} from './turn-state.mjs';
+import {TurnTracker,planForChoice,planAllowed,lockedChecks,effectiveTarget} from './turn-state.mjs';
 import {tabBar,advisorHTML,maliceHTML,diagnosticsHTML,combatLogHTML,groupHTML} from './advisor-ui.mjs';
 import {createSpatialPlanner} from './spatial.mjs';
 import {createFoundrySpatialOracle} from './spatial-foundry.mjs';
@@ -44,7 +44,7 @@ function captureCombat(scene,malice){
 }
 function snapshot(){
   guard();const start=performance.now();const scene=canvas?.scene,grid=canvas?.grid;
-  const base={reportVersion:13,moduleVersion:VERSION,generatedAt:new Date().toISOString(),foundryVersion:game.version,systemVersion:game.system.version,scene:null,combat:null,combatDiagnostics:null,malice:null,defaultInitiativeMode:null,tokens:[],errors:[],selectedId:null,distances:[],warnings:[]};
+  const base={reportVersion:14,moduleVersion:VERSION,generatedAt:new Date().toISOString(),foundryVersion:game.version,systemVersion:game.system.version,scene:null,combat:null,combatDiagnostics:null,malice:null,defaultInitiativeMode:null,tokens:[],errors:[],selectedId:null,distances:[],warnings:[]};
   if(!canvas?.ready||!scene){memory.sync(base,tracker,'snapshot');base.combatMemory=memory.snapshot();base.executionVerification=deriveExecution(base.combatMemory,null);base.activationSummaries=activationSummaries(base.combatMemory,null);base.warnings.push('Canvas not ready or no active scene.');return base;}
   base.scene={id:scene.id,name:scene.name,grid:{type:scene.grid?.type,size:grid?.size??null,distance:grid?.distance??null,units:scene.grid?.units??null,isSquare:!!grid?.isSquare},walls:values(scene.walls).map(w=>({id:w.id,c:plain(w.c),move:w.move,sight:w.sight,door:w.door,ds:w.ds})),regions:values(scene.regions).map(r=>({id:r.id,name:r.name,shapes:plain(r.shapes),behaviors:values(r.behaviors).map(b=>({type:b.type,system:plain(b.system),disabled:b.disabled}))})),levels:values(scene.levels).map(l=>({id:l.id,name:l.name}))};
   try{base.malice=captureMalice();base.defaultInitiativeMode=game.combats?.isDefaultInitiativeMode??null;const result=captureCombat(scene,base.malice);base.combat=result.combat;base.combatDiagnostics=result.diagnostics;if(!base.combat)base.warnings.push('Combat not selected: '+result.diagnostics.reason);}catch(e){base.errors.push({scope:'combat',message:String(e)});}
@@ -58,7 +58,7 @@ function snapshot(){
   if(base.malice?.value==null)base.warnings.push('Malice field not resolved; inspect report.');
   base.turnState=memory.sync(base,tracker,'snapshot');base.lockedChecks=lockedChecks(base,base.turnState);memory.warnings(base.turnState,base.lockedChecks);base.combatMemory=memory.snapshot();base.actionReconciliation=deriveReconciliation(base.combatMemory,base.turnState);
   try{base.executionVerification=deriveExecution(base.combatMemory,base.turnState);base.activationSummaries=activationSummaries(base.combatMemory,base.turnState);}catch(e){base.errors.push({scope:'execution-verification',message:String(e)});}
-  try{const spatial=game.system.version==='1.2.3'?createSpatialPlanner(base,createFoundrySpatialOracle(base,canvas,CONFIG)):null;base.advisor=tacticalAdvisor(base,spatial);try{base.tacticalConsistency=checkConsistency(base,spatial);}catch(e){base.errors.push({scope:'tactical-consistency',message:String(e)});}base.spatialDiagnostics=spatial?.diagnostics()??null;}catch(e){base.errors.push({scope:'advisor',message:String(e)});}
+  try{const spatial=game.system.version==='1.2.3'?createSpatialPlanner(base,createFoundrySpatialOracle(base,canvas,CONFIG)):null;base.advisor=tacticalAdvisor(base,spatial);try{base.tacticalConsistency=checkConsistency(base,spatial);}catch(e){base.errors.push({scope:'tactical-consistency',message:String(e)});}base.spatialDiagnostics=spatial?.diagnostics()??null;if(base.spatialDiagnostics?.limits?.queries>0){const d=base.spatialDiagnostics;d.queryUtilization=d.queries/d.limits.queries;if(d.queryUtilization>=0.85)base.warnings.push('Uso elevado do orçamento espacial: '+Math.round(100*d.queryUtilization)+'%. Não extrapolar para simulação conjunta.');}}catch(e){base.errors.push({scope:'advisor',message:String(e)});}
   try{base.groupTactics=groupTactics(base,base.advisor);}catch(e){base.errors.push({scope:'group-tactics',message:String(e)});}
   memory.assessments(base.turnState,base.tacticalConsistency,base.actionReconciliation);base.combatMemory=memory.snapshot();
   base.elapsedMs=Math.round((performance.now()-start)*100)/100;last=base;return base;
@@ -88,7 +88,7 @@ function syncLiveTurn(source='live'){
   const tokens=[],errors=[];
   for(const t of canvas.tokens?.placeables??[]){try{
     const d=t.document,a=t.actor??d.actor;
-    tokens.push({id:t.id,name:t.name,actorType:a?.type,hidden:!!d.hidden,...classify(a?.type,d.disposition,overrides.get(key(scene.id,t.id))),x:d.x,y:d.y,elevation:num(d.elevation),levelId:d.level?.id??(typeof d.level==='string'?d.level:null)??d.levelId??null,cells:tokenCells(t,canvas.grid),actor:a?{stamina:pick(a.system??{},['stamina.value','attributes.stamina.value'],num).value,temporary:pick(a.system??{},['stamina.temporary','stamina.temp'],num).value,speed:pick(a.system??{},['movement.value','movement.speed','speed.value','speed'],num).value,status:values(a.statuses).filter(v=>typeof v==='string')}:null});
+    tokens.push({id:t.id,name:t.name,actorType:a?.type,hidden:!!d.hidden,...classify(a?.type,d.disposition,overrides.get(key(scene.id,t.id))),x:d.x,y:d.y,elevation:num(d.elevation),levelId:d.level?.id??(typeof d.level==='string'?d.level:null)??d.levelId??null,cells:tokenCells(t,canvas.grid),actor:a?{organization:a.system?.monster?.organization??null,stamina:pick(a.system??{},['stamina.value','attributes.stamina.value'],num).value,temporary:pick(a.system??{},['stamina.temporary','stamina.temp'],num).value,speed:pick(a.system??{},['movement.value','movement.speed','speed.value','speed'],num).value,status:values(a.statuses).filter(v=>typeof v==='string')}:null});
   }catch{errors.push({scope:'token'});}}
   return memory.sync({scene:{id:scene.id,name:scene.name,grid:{isSquare:!!canvas.grid?.isSquare}},combat,malice,tokens,errors,defaultInitiativeMode:game.combats?.isDefaultInitiativeMode??null},tracker,source);
 }
@@ -97,7 +97,18 @@ function handleTurnCommand(cmd,button,rendered){
   const current=syncLiveTurn('director-command');const expected=rendered.turnState;
   if(!current||!expected)throw Error('Nenhuma ativação individual suportada.');
   tracker.assert(expected);
-  if(cmd==='turn-lock'){
+  const commitStep=(command,index,evidenceSeqs)=>{const target=effectiveTarget(current,index),step=current.locked?.plan.steps[index],actor=rendered.tokens.find(t=>t.id===current.actorId);const frame=memory.snapshot().sessions.find(s=>s.id===memory.snapshot().activeSessionId)?.latest;const targetGeometry=target&&step?.slot==='main'&&step.name!=='Defend'&&actor?confirmationGeometry(frame,current.actorId,target,step,actor):null;return tracker.change(expected,command,{index,evidenceSeqs,targetGeometry});};
+  if(cmd==='turn-target'){
+    const index=Number(button.dataset.index),id=button.dataset.target,choice=rendered.tacticalConsistency?.targetChoices?.find(t=>t.id===id);
+    const m=memory.snapshot(),frame=m.sessions.find(s=>s.id===m.activeSessionId)?.latest,live=frame?.tokens.find(t=>t.id===id);
+    if(index!==current.locked?.cursor||!choice||!live||live.hidden||live.defeated||live.side!=='hero')throw Error('Alvo ou etapa mudou. Atualize a análise.');
+    tracker.change(expected,'target',{index,targetId:id,targetName:live.name});
+  }else if(cmd==='turn-movement-extend'){
+    const live=deriveReconciliation(memory.snapshot(),current),old=rendered.actionReconciliation,actionIndex=Number(button.dataset.actionIndex);
+    if(!old?.extendable?.some(x=>x.actionIndex===actionIndex)||!live?.extendable?.some(x=>x.actionIndex===actionIndex))throw Error('Advance anterior indisponível.');
+    const evidenceSeqs=validateEvidence(old.movement.seqs,live.movement.seqs);if(!evidenceSeqs.length)throw Error('Nenhum movimento observado.');
+    tracker.change(expected,'extend-move',{actionIndex,evidenceSeqs});
+  }else if(cmd==='turn-lock'){
     const q=deriveReconciliation(memory.snapshot(),current);if(q?.movement.events||q?.abilities.length)throw Error('Classifique as observações pendentes antes de fixar outro roteiro; o orçamento real pode ter mudado.');
     const plan=planForChoice(rendered,button.dataset.choice),actor=rendered.tokens.find(t=>t.id===current.actorId);
     if(!plan||!actor||!planAllowed(actor,current,plan))throw Error('Plano incompatível com o orçamento registrado. Atualize a análise.');
@@ -107,15 +118,15 @@ function handleTurnCommand(cmd,button,rendered){
     if(cmd==='turn-skip')tracker.change(expected,'skip',{index});
     else if(cmd==='turn-complete'||cmd==='turn-reconcile'){
       const evidenceSeqs=validateEvidence(evidenceForStep(old,expected,index),evidenceForStep(live,current,index));
-      tracker.change(expected,cmd==='turn-complete'?'complete':'reconcile',{index,evidenceSeqs});
+      commitStep(cmd==='turn-complete'?'complete':'reconcile',index,evidenceSeqs);
     }else if(cmd==='turn-movement-step'){
       if(!live?.moveSteps.includes(index))throw Error('Etapa de movimento não pendente.');
       const moveIds=validateEvidence(old?.movement.seqs,live?.movement.seqs);if(!moveIds.length)throw Error('Nenhum movimento observado.');
-      const evidenceSeqs=validateEvidence(evidenceForStep(old,expected,index,{includeMovement:true}),evidenceForStep(live,current,index,{includeMovement:true}));tracker.change(expected,'reconcile',{index,evidenceSeqs});
+      const evidenceSeqs=validateEvidence(evidenceForStep(old,expected,index,{includeMovement:true}),evidenceForStep(live,current,index,{includeMovement:true}));commitStep('reconcile',index,evidenceSeqs);
     }else if(cmd==='turn-movement-record'){
       const evidenceSeqs=validateEvidence(old?.movement.seqs,live?.movement.seqs);if(!evidenceSeqs.length)throw Error('Nenhum movimento observado.');
       const moves=live.moveSteps.filter(i=>current.locked.plan.steps[i].slot==='move');
-      if(moves.length===1)tracker.change(expected,'reconcile',{index:moves[0],evidenceSeqs});
+      if(moves.length===1)commitStep('reconcile',moves[0],evidenceSeqs);
       else tracker.change(expected,'record',{slot:'move',name:'Advance (registro de deslocamento)',evidenceSeqs});
     }else{
       const seq=Number(button.dataset.seq),move=button.dataset.kind==='movement';
@@ -123,7 +134,7 @@ function handleTurnCommand(cmd,button,rendered){
       const evidenceSeqs=move?validateEvidence(old?.movement.seqs,live?.movement.seqs):validateEvidence(a?[a.seq]:[],b?[b.seq]:[]);
       if(!evidenceSeqs.length)throw Error('Observação indisponível.');
       if(cmd==='turn-evidence-dismiss')tracker.change(expected,'dismiss',{name:move?'Deslocamento classificado sem consumo de ação':'Invocação sem atribuição a ação',evidenceSeqs});
-      else if(b.matchingSteps.length===1)tracker.change(expected,'reconcile',{index:b.matchingSteps[0],evidenceSeqs});
+      else if(b.matchingSteps.length===1)commitStep('reconcile',b.matchingSteps[0],evidenceSeqs);
       else if(b.matchingSteps.length>1)throw Error('Mais de uma etapa corresponde à habilidade. Confirme a etapa específica.');
       else{const slot=b.recordableSlot;if(!['main','move','maneuver','defend','triggered','malice','free'].includes(slot))throw Error('Tipo de ação não resolvido; use registro manual.');tracker.change(expected,'record',{slot,name:b.name,evidenceSeqs});}
     }

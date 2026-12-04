@@ -1,6 +1,6 @@
 // Read-only consistency check of the next pinned step. Never replaces the script.
 // Native prepared speed is evidence, not proof of a legal movement allowance.
-import {remainingBudget,stepSlot,candidateActions,pendingSteps,completedSteps} from './turn-state.mjs';
+import {remainingBudget,stepSlot,candidateActions,pendingSteps,completedSteps,effectiveTarget} from './turn-state.mjs';
 import {creatureState} from './rules.mjs';
 const finite=Number.isFinite;
 const same=(a,b)=>a?.elevation!=null&&a.elevation===b?.elevation&&(a.levelId??null)===(b.levelId??null);
@@ -26,8 +26,8 @@ function chargeAbility(t){
 export function checkConsistency(r,spatial){
   const s=r.turnState,l=s?.locked,p=l?.plan,next=p?.steps?.[l.cursor];
   if(!next)return null;
-  const t=r.tokens?.find(t=>t.id===s.actorId),h=r.tokens?.find(t=>t.id===p.targetId),slot=next.slot??stepSlot(next);
-  const out={schema:1,index:l.cursor,step:next.name,status:'unknown',messages:[],alternatives:[],routeDeviation:false,preparedSpeed:t?.actor?.speed??null};
+  const t=r.tokens?.find(t=>t.id===s.actorId),declared=effectiveTarget(s),h=r.tokens?.find(t=>t.id===(declared?.id??p.targetId)),slot=next.slot??stepSlot(next);
+  const out={schema:1,index:l.cursor,step:next.name,status:'unknown',messages:[],alternatives:[],routeDeviation:false,target:declared,targetChoices:[],preparedSpeed:t?.actor?.speed??null};
   const add=(status,message)=>{out.messages.push({status,message});};
   const finish=()=>{out.status=out.messages.some(x=>x.status==='conflict')?'conflict':out.messages.some(x=>x.status==='review')?'review':out.messages.some(x=>x.status==='unknown')?'unknown':out.messages.some(x=>x.status==='compatible')?'compatible':'unknown';return out;};
   if(!t?.actor){add('conflict','Criatura ausente.');return finish();}
@@ -68,9 +68,10 @@ export function checkConsistency(r,spatial){
       }
     }
   }else if(slot==='main'&&p.targetId){
-    if(!targetable(r,h)){add('conflict','Alvo original indisponível.');return finish();}
     const charging=next.name.startsWith('Charge + ')||next.name==='Charge (Melee Free Strike)'||p.spatial?.chargeCost>0;
     const a=next.name==='Charge (Melee Free Strike)'?chargeAbility(t):ability;
+    if(a){out.targetChoices=(r.tokens??[]).filter(o=>targetable(r,o)).map(o=>({id:o.id,name:o.name,distance:dist(t,o),range:finite(Number(a.distance?.primary))?Number(a.distance.primary):null})).slice(0,20);}
+    if(!targetable(r,h)){add('conflict','Alvo declarado/original indisponível.');return finish();}
     if(!a||!same(t,h)||!spatial){add('unknown','Alcance ou Line of Effect não resolvidos.');return finish();}
     if(charging){
       if(m?.events>0||invoked||!m&&p.initialPosition!=null&&!advanceDone&&t.cells?.map(q=>q.i+','+q.j).sort().join(';')!==p.initialPosition){add('unknown','Charge já pode estar em execução; não atribuir novo orçamento de movimento.');return finish();}
@@ -80,8 +81,8 @@ export function checkConsistency(r,spatial){
     }else{
       const d=dist(t,h),range=Number(a.distance?.primary),loe=spatial.hasCurrentLineOfEffect?.(t,h);
       out.distance=d;out.range=finite(range)?range:null;out.lineOfEffect=loe??null;
-      if(d!==null&&finite(range)&&d>=1&&d<=range&&loe===true){add('compatible',out.routeDeviation?'Destino diferente, mas alcance e Line of Effect atuais permitem considerar o ataque original.':'Alcance e Line of Effect atuais compatíveis com o ataque original.');out.geometryCompatible=true;}
-      else if(d!==null&&finite(range)&&(d>range||d<1)||loe===false)add('conflict','Ataque da posição atual não satisfaz alcance ou Line of Effect.');
+      if(d!==null&&finite(range)&&d>=1&&d<=range&&loe===true){add('compatible',out.routeDeviation?'Destino diferente, mas alcance e Line of Effect atuais permitem considerar o ataque declarado.':'Alcance e Line of Effect atuais compatíveis com o ataque original.');out.geometryCompatible=true;}
+      else if(d!==null&&finite(range)&&(d>range||d<1)||loe===false)add('conflict','Ataque ao alvo declarado não satisfaz alcance ou Line of Effect.');
       else add('unknown','Alcance ou Line of Effect não confirmados.');
       if(!out.geometryCompatible&&!invoked){
         const candidates=(r.advisor?.activeCandidates??[]).filter(c=>c.actorId===t.id&&c.targetId===h.id&&c.spatial?.status==='path-found'&&c.legality?.budget?.status==='legal');
@@ -90,4 +91,15 @@ export function checkConsistency(r,spatial){
     }
   }else add('unknown','Efeito/timing específico da ação ainda requer conferência.');
   return finish();
+}
+
+// Sample geometry at manual confirmation, not at the historical attack instant.
+// No inference of selected native chat targets or actual hit.
+export function confirmationGeometry(frame,actorId,target,step,actor){
+  const a=frame?.tokens?.find(x=>x.id===actorId),h=frame?.tokens?.find(x=>x.id===target?.id);
+  const ability=step?.name==='Charge (Melee Free Strike)'?chargeAbility(actor):resolveAbility(actor,step);
+  const range=Number(ability?.distance?.primary),distanceType=ability?.distance?.type;
+  const d=frame?.squareGrid===true&&a&&h?dist(a.position,h.position):null;
+  const supported=!!a&&!!h&&!frame?.partial&&finite(range)&&['melee','ranged'].includes(distanceType)&&d!==null;
+  return {targetId:target?.id??null,distance:d,range:finite(range)?range:null,status:h&&(h.hidden||h.defeated||h.side!=='hero')?'conflict':!supported?'unknown':d<1||d>range?'conflict':'compatible',source:'position-at-manual-confirmation',note:'Amostra no instante da confirmação, não no instante do ataque; Line of Effect e autoria não comprovadas.'};
 }

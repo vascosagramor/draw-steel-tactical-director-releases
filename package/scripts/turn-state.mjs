@@ -19,6 +19,13 @@ export function stepStates(l){return l?.stepStates??(l?.plan?.steps??[]).map((_,
 export function pendingSteps(l){return (l?.plan?.steps??[]).filter((_,i)=>stepStates(l)[i]==='pending');}
 export function completedSteps(l){return (l?.plan?.steps??[]).filter((_,i)=>stepStates(l)[i]==='completed');}
 function refreshCursor(l){const i=l.stepStates.indexOf('pending');l.cursor=i<0?l.plan.steps.length:i;}
+export function effectiveTarget(s,index=s?.locked?.cursor){
+  const l=s?.locked;if(!l?.plan?.targetId)return null;
+  const e=(s.events??[]).findLast(e=>e.slot==='target'&&e.lockId===l.id&&e.index===index);
+  return {id:e?.targetId??l.plan.targetId,name:e?.targetName??l.plan.target,plannedId:l.plan.targetId,plannedName:l.plan.target,changed:!!e&&e.targetId!==l.plan.targetId};
+}
+// Ledger indices are stable under append and LIFO undo, scoped to activation serial.
+export function advanceRecords(s){return (s?.events??[]).map((e,index)=>({e,index})).filter(({e})=>e.slot==='move'&&/^Advance(?:$| \(registro de deslocamento\))/.test(e.name??'')).map(({e,index})=>({index,name:e.name,lockId:e.lockId??null,stepIndex:e.index??null,evidenceSeqs:[...(e.evidenceSeqs??[]),...(s.events??[]).filter(x=>x.slot==='extension'&&x.actionIndex===index).flatMap(x=>x.evidenceSeqs??[])]}));}
 export function consumedActions(s){return (s?.events??[]).filter(e=>countable.has(e.slot)).map(e=>e.slot);}
 export function extraMain(s){return (s?.events??[]).filter(e=>e.slot==='extra-main').length;}
 export function remainingBudget(t,s,actions=[]){
@@ -106,11 +113,22 @@ export class TurnTracker{
     }else if(['complete','reconcile','skip'].includes(command)){
       const index=data.index,step=l?.plan.steps[index];
       if(!step||l.stepStates[index]!=='pending'||command==='complete'&&index!==l.cursor)throw Error('Etapa não está pendente ou não corresponde à próxima ação.');
-      const outOfOrder=index!==l.cursor,skipped=command==='skip',evidenceSeqs=skipped?[]:evidence();
+      const outOfOrder=index!==l.cursor,skipped=command==='skip',evidenceSeqs=skipped?[]:evidence(),target=!skipped&&step.slot==='main'&&step.name!=='Defend'?effectiveTarget(s,index):null;
+      const targetRecord=target?{target:copy(target),targetGeometry:copy(data.targetGeometry??null)}:{};
       if(skipped)s.events.push({slot:'skipped',name:step.name,lockId:l.id,index});
-      else event(step.slot,step.name,{lockId:l.id,index,plannedCost:step.cost,...(data.evidenceSeqs!==undefined?{evidenceSeqs}:{}),outOfOrder});
+      else event(step.slot,step.name,{lockId:l.id,index,plannedCost:step.cost,...targetRecord,...(data.evidenceSeqs!==undefined?{evidenceSeqs}:{}),outOfOrder});
       l.stepStates[index]=skipped?'skipped':'completed';refreshCursor(l);
-      journal=[skipped?'STEP_SKIPPED':'STEP_CONFIRMED',{lockId:l.id,index,step:copy(step),cursor:l.cursor,total:l.plan.steps.length,stepStates:[...l.stepStates],outOfOrder,...(data.evidenceSeqs!==undefined?{evidenceSeqs}:{})}];
+      journal=[skipped?'STEP_SKIPPED':'STEP_CONFIRMED',{lockId:l.id,index,step:copy(step),cursor:l.cursor,total:l.plan.steps.length,stepStates:[...l.stepStates],outOfOrder,actionIndex:s.events.length-1,...targetRecord,...(data.evidenceSeqs!==undefined?{evidenceSeqs}:{})}];
+    }else if(command==='extend-move'){
+      const record=advanceRecords(s).find(x=>x.index===data.actionIndex),evidenceSeqs=evidence();
+      if(!record||!evidenceSeqs.length)throw Error('Advance anterior ou evidências indisponíveis.');
+      s.events.push({slot:'extension',name:'Complemento de '+record.name,actionIndex:record.index,evidenceSeqs,manual:true});
+      journal=['ACTION_EXTENDED',{event:copy(s.events.at(-1)),refLockId:record.lockId,refStepIndex:record.stepIndex}];
+    }else if(command==='target'){
+      const index=data.index,step=l?.plan.steps[index];
+      if(!step||l.stepStates[index]!=='pending'||step.slot!=='main'||step.name==='Defend'||!l.plan.targetId||typeof data.targetId!=='string'||!data.targetId)throw Error('Etapa ofensiva pendente ou alvo inválido.');
+      s.events.push({slot:'target',name:'Alvo declarado: '+String(data.targetName??data.targetId),lockId:l.id,index,targetId:data.targetId,targetName:String(data.targetName??data.targetId)});
+      journal=['TARGET_DECLARED',{lockId:l.id,index,plannedTargetId:l.plan.targetId,targetId:data.targetId,targetName:String(data.targetName??data.targetId)}];
     }else if(command==='record'){
       event(data.slot,data.name??data.slot,{manual:true,evidenceSeqs:evidence()});journal=['ACTION_RECORDED',{event:copy(s.events.at(-1))}];
     }else if(command==='dismiss'){
@@ -119,7 +137,7 @@ export class TurnTracker{
     }else if(command==='undo'){
       const prev=s.events.pop();
       if(!prev)throw Error('Nenhum registro para desfazer.');
-      if(l&&prev.lockId===l.id){l.stepStates[prev.index]='pending';refreshCursor(l);}
+      if(l&&prev.lockId===l.id&&prev.slot!=='target'){l.stepStates[prev.index]='pending';refreshCursor(l);}
       journal=['RECORD_UNDONE',{event:copy(prev),cursor:l?.cursor??null,stepStates:l?[...l.stepStates]:null}];
       // Undoing a record is not evidence that the native start-of-turn window reopened.
     }else if(command==='abandon'){
@@ -141,7 +159,7 @@ export class TurnTracker{
 export function lockedChecks(report,s){
   const l=s?.locked;
   if(!l)return null;
-  const p=l.plan,t=report.tokens.find(t=>t.id===s.actorId),target=report.tokens.find(t=>t.id===p.targetId);
+  const p=l.plan,t=report.tokens.find(t=>t.id===s.actorId),declared=effectiveTarget(s),target=report.tokens.find(t=>t.id===(declared?.id??p.targetId));
   const pending=pendingSteps(l),messages=[];
   const remainingCost=pending.reduce((n,x)=>n+x.cost,0),pool=report.malice?.value;
   if(!t||!t.actor)return {pendingCost:remainingCost,messages:['Criatura não encontrada. Não execute o roteiro.']};
@@ -158,8 +176,8 @@ export function lockedChecks(report,s){
     const plannedPosition=advanceDone?p.spatial?.advancePath?.at(-1):null;
     if(plannedPosition&&at(t)!==plannedPosition.i+','+plannedPosition.j&&!(next.name.includes('Charge')&&p.spatial?.chargePath?.some(q=>at(t)===q.i+','+q.j)))messages.push('Posição atual diverge do destino original do Advance.');
     else if(!advanceDone&&at(t)!==p.initialPosition&&!(next.slot==='move'&&p.spatial?.advancePath?.some(q=>at(t)===q.i+','+q.j))&&!(next.name.includes('Charge')&&p.spatial?.chargePath?.some(q=>at(t)===q.i+','+q.j)))messages.push('Posição atual mudou. Pode ser movimento já realizado; confirme a etapa ou revise o caminho.');
-    if(p.targetId&&(!target||target.hidden||target.side!=='hero'||report.combat?.combatants?.find(x=>x.tokenId===p.targetId)?.defeated||target.actor?.status?.includes('dead')))messages.push('Alvo original ausente, oculto, derrotado ou mudou de lado. Reavalie antes de atacar.');
-    else if(target&&at(target)!==p.initialTargetPosition)messages.push('Alvo original mudou de posição; confirme alcance e Line of Effect.');
+    if(p.targetId&&(!target||target.hidden||target.side!=='hero'||report.combat?.combatants?.find(x=>x.tokenId===target?.id)?.defeated||target.actor?.status?.includes('dead')))messages.push('Alvo declarado/original ausente, oculto, derrotado ou mudou de lado. Reavalie antes de atacar.');
+    else if(target&&!declared?.changed&&at(target)!==p.initialTargetPosition)messages.push('Alvo original mudou de posição; confirme alcance e Line of Effect.');
     if(next.slot==='main'&&target&&p.spatial?.kind!=='charge'&&p.spatial?.kind!=='advance-charge'&&!next.name.includes('Charge')){
       const a=t.actor.abilities?.find(a=>a.id===next.abilityId||a.name===(next.abilityName??next.name)),d=distance(t,target);
       if(d!==null&&finite(Number(a?.distance?.primary))&&d>Number(a.distance.primary))messages.push('Alvo fora do alcance geométrico da próxima habilidade.');
