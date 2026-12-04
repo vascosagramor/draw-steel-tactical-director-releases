@@ -1,3 +1,4 @@
+import {checkConsistency} from './tactical-consistency.mjs';
 import {groupTactics} from './group-tactics.mjs';
 import {deriveExecution,activationSummaries} from './execution-verification.mjs';
 import {CombatMemory} from './combat-memory.mjs';
@@ -42,7 +43,7 @@ function captureCombat(scene,malice){
 }
 function snapshot(){
   guard();const start=performance.now();const scene=canvas?.scene,grid=canvas?.grid;
-  const base={reportVersion:11,moduleVersion:VERSION,generatedAt:new Date().toISOString(),foundryVersion:game.version,systemVersion:game.system.version,scene:null,combat:null,combatDiagnostics:null,malice:null,defaultInitiativeMode:null,tokens:[],errors:[],selectedId:null,distances:[],warnings:[]};
+  const base={reportVersion:12,moduleVersion:VERSION,generatedAt:new Date().toISOString(),foundryVersion:game.version,systemVersion:game.system.version,scene:null,combat:null,combatDiagnostics:null,malice:null,defaultInitiativeMode:null,tokens:[],errors:[],selectedId:null,distances:[],warnings:[]};
   if(!canvas?.ready||!scene){memory.sync(base,tracker,'snapshot');base.combatMemory=memory.snapshot();base.executionVerification=deriveExecution(base.combatMemory,null);base.activationSummaries=activationSummaries(base.combatMemory,null);base.warnings.push('Canvas not ready or no active scene.');return base;}
   base.scene={id:scene.id,name:scene.name,grid:{type:scene.grid?.type,size:grid?.size??null,distance:grid?.distance??null,units:scene.grid?.units??null,isSquare:!!grid?.isSquare},walls:values(scene.walls).map(w=>({id:w.id,c:plain(w.c),move:w.move,sight:w.sight,door:w.door,ds:w.ds})),regions:values(scene.regions).map(r=>({id:r.id,name:r.name,shapes:plain(r.shapes),behaviors:values(r.behaviors).map(b=>({type:b.type,system:plain(b.system),disabled:b.disabled}))})),levels:values(scene.levels).map(l=>({id:l.id,name:l.name}))};
   try{base.malice=captureMalice();base.defaultInitiativeMode=game.combats?.isDefaultInitiativeMode??null;const result=captureCombat(scene,base.malice);base.combat=result.combat;base.combatDiagnostics=result.diagnostics;if(!base.combat)base.warnings.push('Combat not selected: '+result.diagnostics.reason);}catch(e){base.errors.push({scope:'combat',message:String(e)});}
@@ -56,7 +57,7 @@ function snapshot(){
   if(base.malice?.value==null)base.warnings.push('Malice field not resolved; inspect report.');
   base.turnState=memory.sync(base,tracker,'snapshot');base.lockedChecks=lockedChecks(base,base.turnState);memory.warnings(base.turnState,base.lockedChecks);base.combatMemory=memory.snapshot();
   try{base.executionVerification=deriveExecution(base.combatMemory,base.turnState);base.activationSummaries=activationSummaries(base.combatMemory,base.turnState);}catch(e){base.errors.push({scope:'execution-verification',message:String(e)});}
-  try{const spatial=game.system.version==='1.2.3'?createSpatialPlanner(base,createFoundrySpatialOracle(base,canvas,CONFIG)):null;base.advisor=tacticalAdvisor(base,spatial);base.spatialDiagnostics=spatial?.diagnostics()??null;}catch(e){base.errors.push({scope:'advisor',message:String(e)});}
+  try{const spatial=game.system.version==='1.2.3'?createSpatialPlanner(base,createFoundrySpatialOracle(base,canvas,CONFIG)):null;base.advisor=tacticalAdvisor(base,spatial);try{base.tacticalConsistency=checkConsistency(base,spatial);}catch(e){base.errors.push({scope:'tactical-consistency',message:String(e)});}base.spatialDiagnostics=spatial?.diagnostics()??null;}catch(e){base.errors.push({scope:'advisor',message:String(e)});}
   try{base.groupTactics=groupTactics(base,base.advisor);}catch(e){base.errors.push({scope:'group-tactics',message:String(e)});}
   base.elapsedMs=Math.round((performance.now()-start)*100)/100;last=base;return base;
 }

@@ -24,11 +24,11 @@ function route(spatial,t,h,a){try{return spatial?.plan(t,h,a)??null;}catch{retur
 function attackSteps(p,name,h){
   return [...(p.advanceCost>0?[step('Advance','Move Action',0,p.advanceCost+' squares de custo')]:[]),step(name,'Main Action',0,h.name+(p.chargeCost>0?' · Charge '+p.chargeCost:''))];
 }
-export function planTurn({actor:t,allies,heroes,members,pool,spatial,active,turn=null,hasAttack}){
-  if(!spatial||t.actorType!=='npc'||t.actor.organization==='minion'||status(t).includes('surprised'))return [];
+export function planTurn({actor:t,allies,heroes,members,pool,spatial,active,turn=null,modeObserved=false,hasAttack}){
+  if(!spatial||t.actorType!=='npc'||members.get(t.id)?.groupId||status(t).includes('surprised'))return [];
   const out=[],baseNotes=['Prévia de turno completo; confirmar ações restantes, timing, reações, cobertura, terreno e regras específicas.'];
   const emit=(id,title,steps,actions,extra={})=>{
-    const b=budget(t,actions),cost=steps.reduce((n,s)=>n+s.cost,0);
+    const b=turn?remainingBudget(t,turn,actions):budget(t,actions),cost=steps.reduce((n,s)=>n+s.cost,0);
     if(b.status!=='legal'||(cost>0&&(!finite(pool)||cost>pool)))return;
     out.push({id,actorId:t.id,actor:t.name,role:t.actor.role,scope:active?'active-preview':'future',title,steps,cost,remaining:finite(pool)?pool-cost:null,budget:b,legality:'conditional',beneficiaries:[],directDamage:null,notes:[...baseNotes],...extra});
   };
@@ -38,11 +38,11 @@ export function planTurn({actor:t,allies,heroes,members,pool,spatial,active,turn
   const optional=reck?.effects?.find(e=>e.type==='spend')?.raw?.resource?.value;
   const buff=(paid)=>step('Get Reckless!','Maneuver',paid?optional:0,paid?'Edge nos strikes dos aliados, sem Edge contra eles.':'Edge nos strikes dos aliados; strikes contra eles também recebem Edge.');
   const noteBuff='Até o início do próximo turno do Underboss; ativações restantes são apenas um indicador de benefício. Efeito não aplicado automaticamente.';
-  const canBuff=benefits.length>0&&budget(t,['maneuver']).status==='legal'&&(!turn||remainingBudget(t,turn,['maneuver']).status==='legal');
+  const canBuff=t.actor.organization!=='minion'&&benefits.length>0&&budget(t,['maneuver']).status==='legal'&&(!turn||remainingBudget(t,turn,['maneuver']).status==='legal');
   const paid=optional===2&&finite(pool)&&pool>=2;
   // A hypothetical speed boost is only evaluated for a known goblin with no conflicting
   // speed condition and no active effects (which might already contain the bonus).
-  const canBoost=canBuff&&goblin(t)&&mode?.category==='maliceAncestry'&&mode.resource===3&&sword?.action==='main'&&canMove(t)&&!restriction(t,'main',sword.dsid)&&!status(t).some(x=>['slowed','grabbed','restrained','prone'].includes(x))&&!(t.actor.activeEffects??[]).some(e=>!e.disabled&&!e.isSuppressed)&&finite(pool)&&pool>=3;
+  const canBoost=!modeObserved&&canBuff&&goblin(t)&&mode?.category==='maliceAncestry'&&mode.resource===3&&sword?.action==='main'&&canMove(t)&&!restriction(t,'main',sword.dsid)&&!status(t).some(x=>['slowed','grabbed','restrained','prone'].includes(x))&&!(t.actor.activeEffects??[]).some(e=>!e.disabled&&!e.isSuppressed)&&finite(pool)&&pool>=3;
   if(canBoost){
     const boosted={...t,actor:{...t.actor,speed:t.actor.speed+2}};
     for(const h of [...heroes].sort((a,b)=>dist(t,a)-dist(t,b))){
@@ -65,7 +65,7 @@ export function planTurn({actor:t,allies,heroes,members,pool,spatial,active,turn
       const p=route(spatial,t,h,a);
       if(p?.status!=='path-found'||!['charge','advance-charge'].includes(p.kind))continue;
       const actions=p.kind==='charge'?['main']:['move','main'],fs=freeStrike(t,h),withBuff=canBuff&&budget(t,['maneuver',...actions]).status==='legal';
-      emit('charge-'+h.id,withBuff?'Suporte + Charge':'Charge com Free Strike',[...(withBuff?[buff(paid)]:[]),...attackSteps(p,'Charge (Melee Free Strike)',h)],withBuff?['maneuver',...actions]:actions,{beneficiaries:withBuff?benefits:[],directDamage:fs.net,rawDamage:fs.gross,spatial:p,target:h.name,targetId:h.id,notes:[...baseNotes,...(withBuff?[noteBuff]:[]),'Free Strike de NPC usa dano fixo, sem Power Roll; Edge não aumenta esse dano.']});
+      emit('charge-'+h.id,withBuff?'Suporte + Charge':'Charge com Free Strike',[...(withBuff?[buff(paid)]:[]),...attackSteps(p,'Charge (Melee Free Strike)',h)],withBuff?['maneuver',...actions]:actions,{beneficiaries:withBuff?benefits:[],directDamage:fs.net,rawDamage:fs.gross,spatial:p,target:h.name,targetId:h.id,notes:[...baseNotes,...(t.actor.organization==='minion'?['Minion individual sem squad/captain; conferir ativação e ação conjunta.']:[]),...(withBuff?[noteBuff]:[]),'Free Strike de NPC usa dano fixo, sem Power Roll; Edge não aumenta esse dano.']});
       break;
     }
   }
@@ -78,15 +78,15 @@ export function planTurn({actor:t,allies,heroes,members,pool,spatial,active,turn
     for(const safe of paid?[true,false]:[false]){
       emit('buff-'+safe,safe?'Suporte protegido':'Suporte sem gastar Malice',[buff(safe),...(advance?[step('Advance','Move Action',0,p.cost+' squares de custo · destino ('+p.destination.i+', '+p.destination.j+')')]:[]),...(defend?[step('Defend','Main Action',0,'Double Bane contra habilidades; confirmar que não há alvo Taunted pela criatura.')]:[])],['maneuver',...(advance?['move']:[]),...(defend?['defend']:[])],{beneficiaries:benefits,directDamage:0,spatial:advance?{status:'path-found',destination:p.destination,advancePath:p.path,totalCost:p.cost}:null,notes:[...baseNotes,noteBuff,'Não pressupõe que o buff afete o próprio Underboss.']});
     }
-  }else if(!hasAttack&&!out.length){
+  }else if(!hasAttack){
     const h=[...heroes].filter(h=>same(t,h)).sort((a,b)=>dist(t,a)-dist(t,b))[0];let p=null;
     try{if(h&&canMove(t))p=spatial.approach?.(t,h);}catch{}
-    const actions=p?['move']:[],defend=!restriction(t,'main','defend')&&budget(t,[...actions,'defend']).status==='legal';
+    const actions=p?['move']:[],defend=t.actor.organization!=='minion'&&!restriction(t,'main','defend')&&budget(t,[...actions,'defend']).status==='legal';
     if(turn?.events?.length){
       if(p)emit('move-only','Advance restante',[step('Advance','Move Action',0,p.cost+' squares de custo · destino ('+p.destination.i+', '+p.destination.j+')')],['move'],{directDamage:0,spatial:{status:'path-found',destination:p.destination,advancePath:p.path,totalCost:p.cost}});
-      if(!restriction(t,'main','defend'))emit('defend-only','Defend',[step('Defend','Main Action',0,'Confirmar condições de Defend.')],['defend'],{directDamage:0});
+      if(t.actor.organization!=='minion'&&!restriction(t,'main','defend'))emit('defend-only','Defend',[step('Defend','Main Action',0,'Confirmar condições de Defend.')],['defend'],{directDamage:0});
     }
-    if(p||defend)emit('reposition','Reposicionar / defender',[...(p?[step('Advance','Move Action',0,p.cost+' squares de custo · destino ('+p.destination.i+', '+p.destination.j+')')]:[]),...(defend?[step('Defend','Main Action',0,'Confirmar condições de Defend.')]:[])],[...actions,...(defend?['defend']:[])],{directDamage:0,spatial:p?{status:'path-found',destination:p.destination,advancePath:p.path,totalCost:p.cost}:null});
+    if(p||defend)emit('reposition','Reposicionar / defender',[...(p?[step('Advance','Move Action',0,p.cost+' squares de custo · destino ('+p.destination.i+', '+p.destination.j+')')]:[]),...(defend?[step('Defend','Main Action',0,'Confirmar condições de Defend.')]:[])],[...actions,...(defend?['defend']:[])],{directDamage:0,target:h?.name,targetId:h?.id,spatial:p?{status:'path-found',destination:p.destination,advancePath:p.path,totalCost:p.cost,distanceAtAttack:p.distance}:null,notes:[...baseNotes,'Aproximação sem garantir ataque posterior; escolha de destino não otimiza cobertura ou flanking.']});
   }
   return out;
 }

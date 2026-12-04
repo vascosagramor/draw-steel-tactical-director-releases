@@ -66,7 +66,8 @@ export function groupTactics(report,advisor){
     out.focus.push({targetId:h.id,target:h.name,stamina:h.actor.stamina,temporary:h.actor.temporary??null,...a,freeDamage:free.damage,freeChoices:free.choices,incrementalDamage:Math.round((a.damage-free.damage)*100)/100,remainingMalice:out.futurePool===null?null:out.futurePool-a.cost,coverage:capacity!==null&&capacity>0?a.damage/capacity:null});
   }
   out.focus.sort((a,b)=>b.choices.length-a.choices.length||b.damage-a.damage||a.cost-b.cost||a.target.localeCompare(b.target));
-  const focus=out.focus[0],byFocus=new Map((focus?.choices??[]).map(r=>[r.actorId,r]));
+  const focus=out.focus[0];out.equivalentFocus=focus?out.focus.filter(x=>x.choices.length===focus.choices.length&&x.damage===focus.damage&&x.cost===focus.cost).map(x=>({id:x.targetId,name:x.target})):[];
+  const byFocus=new Map((focus?.choices??[]).map(r=>[r.actorId,r]));
   // Support must precede its beneficiaries, but effects remain conditional.
   const plans=(advisor.futurePlans??[]).filter(p=>ids.has(p.actorId)&&finite(p.cost)&&p.cost>=0&&(p.cost===0||out.futurePool!==null&&p.cost<=out.futurePool));
   const support=new Map();
@@ -82,7 +83,9 @@ export function groupTactics(report,advisor){
   // dependencies by treating support as a qualitative priority rather than a hard graph.
   for(const t of [...ready].sort((a,b)=>(support.get(b.id)?.beneficiaries.length??0)-(support.get(a.id)?.beneficiaries.length??0)||Number(byFocus.has(b.id))-Number(byFocus.has(a.id))||(byFocus.get(b.id)?.damage??0)-(byFocus.get(a.id)?.damage??0)||a.name.localeCompare(b.name))){
     const buff=support.get(t.id),attack=byFocus.get(t.id);
-    out.order.push({id:t.id,name:t.name,role:t.actor.role,support:buff??null,attack:attack??null,reason:buff?'Suporte antes dos aliados com ataque calculado; confirmar benefício e risco.':attack?'Opção independente contra o alvo de foco.':'Sem ataque calculado contra o foco; avaliar reposicionamento/objetivos.'});
+    const reposition=plans.find(p=>p.actorId===t.id&&p.spatial?.status==='path-found'&&p.steps?.length===1&&p.steps[0].action==='Move Action')??plans.find(p=>p.actorId===t.id&&p.id==='reposition'&&p.spatial?.status==='path-found');
+    const fallback=plans.find(p=>p.actorId===t.id&&p.id.startsWith('charge-')&&p.spatial?.status==='path-found');
+    out.order.push({id:t.id,name:t.name,role:t.actor.role,support:buff??null,attack:attack??null,reposition:!attack&&reposition?{title:reposition.title,destination:reposition.spatial.destination,cost:reposition.spatial.totalCost}:null,fallback:!attack&&fallback?{title:fallback.title,target:fallback.target,damage:fallback.directDamage,cost:fallback.cost}:null,reason:buff?'Suporte antes dos aliados com ataque calculado; confirmar benefício e risco.':attack?'Opção independente contra o alvo de foco.':'Sem ataque calculado contra o foco; avaliar reposicionamento/objetivos.'});
   }
   // Explicit alternative: choose one support script, then allocate independent
   // attacks with the remaining budget. Do not count that support actor twice or
@@ -102,7 +105,7 @@ export function groupTactics(report,advisor){
     const a=known(holders[0],id),cost=a.resource;
     if(!finite(cost)||cost<0)return;
     const observed=seen(a.name);
-    out.malice.push({id,name:a.name,ancestry,cost,affordable:out.pool===null?null:out.pool>=cost,holders:holders.map(t=>({id:t.id,name:t.name,active:active(t)})),beneficiaries,observedThisRound:observed,detail,remaining:out.pool===null?null:out.pool-cost,...extra});
+    out.malice.push({id,name:a.name,ancestry,cost,affordable:out.pool===null?null:out.pool>=cost,holders:holders.map(t=>({id:t.id,name:t.name,active:active(t)})),beneficiaries,observedThisRound:observed,detail,remaining:out.pool===null||out.pool<cost?null:out.pool-cost,deficit:out.pool===null?null:Math.max(0,cost-out.pool),...extra});
   };
   const goblins=enemies.filter(t=>keywords(t).includes('goblin'));
   const goblinBeneficiaries=goblins.map(t=>({id:t.id,name:t.name,remaining:available(t)||active(t),speed:t.actor.speed,rawSpeed:t.actor.prepared?.rawSpeed??null}));

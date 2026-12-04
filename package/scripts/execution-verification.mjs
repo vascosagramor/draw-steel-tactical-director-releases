@@ -114,9 +114,14 @@ export function verifyPlan(selection,events,{cursor=0,frame=null,partial=false,s
       const goal=slot(s)==='move'?cell(p.spatial?.advancePath?.at(-1)):cell(p.spatial?.chargePath?.at(-1));
       const actual=position(frameToken(boundary,p.actorId)?.position)??m.last;
       const off=goal&&actual?!eq(goal,actual):null;
+      const startSpeed=stateAt(priorFrame,p.actorId),endSpeed=stateAt(boundary,p.actorId);
+      const speedChanges=window.filter(e=>e.type==='ACTOR_STATE_CHANGED'&&e.tokenId===p.actorId&&e.before?.speed!==e.after?.speed);
+      const stable=finite(startSpeed)&&startSpeed===endSpeed&&!speedChanges.length&&stepQuality&&!m.unknown&&isGeometrySupported(p);
+      const observedCap=stable?startSpeed:null,observedExcess=stable?Math.max(0,m.observed-observedCap):null;
+      const possibleExcessObserved=observedExcess!==null&&observedExcess>0;
       const over=max!==null&&m.observed>max;
-      const moveStatus=!isGeometrySupported(p)||!stepQuality||m.unknown?'unknown':over?'divergence':!done?'pending':off?'divergence':m.events&&off===false?'consistent':'unknown';
-      checks.push(check('movement',moveStatus,'Deslocamento geométrico amostrado; não é custo de movimento nem identifica Advance, Charge, Shift ou Forced Movement.',{...m,plannedCost:planned,simulatedCap:max,remainingUpperBound:max!==null&&!m.unknown&&stepQuality&&isGeometrySupported(p)?Math.max(0,max-m.observed):null,recordedSpeed:stateAt(boundary,p.actorId),destination:goal,actualDestination:actual,destinationDiffers:off,possibleExcess:over}));
+      const moveStatus=!isGeometrySupported(p)||!stepQuality||m.unknown?'unknown':over||possibleExcessObserved?'divergence':!done?'pending':off?'divergence':m.events&&off===false?'consistent':'unknown';
+      checks.push(check('movement',moveStatus,'Deslocamento geométrico amostrado; não é custo de movimento nem identifica Advance, Charge, Shift ou Forced Movement.',{...m,plannedCost:planned,simulatedCap:max,remainingUpperBound:max!==null&&!m.unknown&&stepQuality&&isGeometrySupported(p)?Math.max(0,max-m.observed):null,recordedSpeed:endSpeed,observedCap,observedExcess,possibleExcessObserved,remainingObservedUpperBound:stable?Math.max(0,observedCap-m.observed):null,destination:goal,actualDestination:actual,destinationDiffers:off,possibleExcess:over}));
     }
     if(conf){priorSeq=conf.seq;priorFrame=conf.verificationFrame??null;}
     return {index:i,name:s.name,confirmed:done,status:done?flags(checks.length?checks:[check('execution','unknown','Sem evidência mecânica específica.')]):'pending',checks};
@@ -125,9 +130,10 @@ export function verifyPlan(selection,events,{cursor=0,frame=null,partial=false,s
   const completed=cursor===steps.length&&steps.length>0;
   const aggregateCost=resourceCheck(completed?plannedTotal:confirmedCost,aggregate,completed,quality);
   const movementOver=cap!==null&&overallMove.observed>cap&&isGeometrySupported(p);
-  const movementWarning=movementOver?'Deslocamento total observado excede o orçamento simulado; confirme movimentos adicionais.':null;
+  const observedOver=results.some(s=>s.checks?.some(c=>c.kind==='movement'&&c.possibleExcessObserved));
+  const movementWarning=observedOver?'Deslocamento amostrado excede a Speed registrada estável em uma etapa; confirmar tipo de movimento e efeitos.':movementOver?'Deslocamento total observado excede o orçamento simulado; confirme movimentos adicionais.':null;
   const overall=flags([aggregateCost,...results.filter(x=>x.confirmed).map(x=>({status:x.status})),...(movementOver?[{status:'divergence'}]:[]),...(!quality?[{status:'unknown'}]:[])]);
-  return {schema:1,serial:selection.activation?.serial,lockId:selection.lockId,actorId:p.actorId,title:p.title,status:completed?'completed':status,cursor,total:steps.length,quality:quality?'sampled':'partial-or-corrected',verdict:completed?overall:'pending',steps:results,malice:{...aggregate,plannedTotal,confirmedCost,status:aggregateCost.status},movement:{...overallMove,geometrySupported:isGeometrySupported(p),plannedCost:movementSteps.length?movementSteps.reduce((n,x)=>n+x.cost,0):null,simulatedCap:cap,possibleExcess:movementOver,warning:movementWarning},target:{id:p.targetId??null,expectedDamage:num(p.directDamage),staminaChanges:targetDeltas,causality:'unassigned'},notes:['Janelas entre confirmações são temporais, não causais. Valores podem incluir eventos alheios, atrasos e amostras perdidas.','Compatível significa apenas evidência observada compatível; não garante execução integral ou legalidade.']};
+  return {schema:1,serial:selection.activation?.serial,lockId:selection.lockId,actorId:p.actorId,title:p.title,status:completed?'completed':status,cursor,total:steps.length,quality:quality?'sampled':'partial-or-corrected',verdict:completed?overall:'pending',steps:results,malice:{...aggregate,plannedTotal,confirmedCost,status:aggregateCost.status},movement:{...overallMove,geometrySupported:isGeometrySupported(p),plannedCost:movementSteps.length?movementSteps.reduce((n,x)=>n+x.cost,0):null,simulatedCap:cap,possibleExcess:movementOver,possibleExcessObserved:observedOver,warning:movementWarning},target:{id:p.targetId??null,expectedDamage:num(p.directDamage),staminaChanges:targetDeltas,causality:'unassigned'},notes:['Janelas entre confirmações são temporais, não causais. Valores podem incluir eventos alheios, atrasos e amostras perdidas.','Compatível significa apenas evidência observada compatível; não garante execução integral ou legalidade.']};
 }
 // Replay retained journal. Freeze at final confirmation, reopen on undo; never
 // mix an abandoned plan or another activation with the currently pinned plan.

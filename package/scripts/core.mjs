@@ -1,9 +1,10 @@
+import {actionTradeoff} from './tactical-consistency.mjs';
 import {remainingBudget, candidateActions, planAllowed, consumedActions} from './turn-state.mjs';
 import {planTurn} from './action-planner.mjs';
 import {capturePreparedActor,capturePreparedAbility,evaluatePreparedAttack,candidateBudget} from './integration.mjs';
 import {powerDistribution,creatureState} from './rules.mjs';
 export const ID = 'draw-steel-tactical-director';
-export const VERSION = '0.4.0';
+export const VERSION = '0.4.1';
 export const CHARS = ['might','agility','reason','intuition','presence'];
 export const path = (o,p) => p.split('.').reduce((v,k)=>v?.[k],o);
 export const num = v => (typeof v==='number' || (typeof v==='string' && v.trim()!=='')) && Number.isFinite(Number(v)) ? Number(v) : null;
@@ -142,6 +143,9 @@ export function tacticalAdvisor(report,spatial=null){
   result.opponentCount=heroes.length;
   if(!heroes.length)result.notes.push('Nenhum adversário elegível. Confira os participantes e a facção na aba Ficha.');
   result.maliceOptions=[...catalog.values()].sort((a,b)=>(a.cost??Infinity)-(b.cost??Infinity));
+  const observedSession=report.combatMemory?.sessions?.find(s=>s.id===report.combatMemory.activeSessionId);
+  const modeObserved=(observedSession?.events??[]).some(e=>e.activation?.round===c.round&&(e.type==='ABILITY_OBSERVED'&&e.name==='Goblin Mode'||e.type==='STEP_CONFIRMED'&&e.step?.name==='Goblin Mode'));
+  if(modeObserved)result.notes.push('Goblin Mode observado neste round; não sugerir nova simulação do bônus. Conferir aplicação e timing.');
   const activeIds=new Set([...members.values()].filter(m=>m.active||m.id===c.current?.combatantId).map(m=>m.tokenId));
   result.activeEnemies=report.tokens.filter(t=>t.side==='enemy'&&activeIds.has(t.id)).map(t=>({id:t.id,name:t.name}));
   // Evaluate active monsters first: spatial search is bounded globally per snapshot.
@@ -208,7 +212,7 @@ export function tacticalAdvisor(report,spatial=null){
       }
     }
     if(report.systemVersion==='1.2.3'&&spatial){
-      const plans=planTurn({actor:t,allies:enemies,heroes,members,pool,spatial,active,turn,hasAttack:attackRows.length>before});
+      const plans=planTurn({actor:t,allies:enemies,heroes,members,pool,spatial,active,turn,modeObserved,hasAttack:attackRows.length>before});
       (active?result.activePlans:result.futurePlans).push(...(turn?plans.filter(p=>planAllowed(t,turn,p)):plans));
     }
     // Complementary manual movement option when a real route is unavailable or
@@ -217,6 +221,7 @@ export function tacticalAdvisor(report,spatial=null){
       result.activePlans.push({id:'manual-advance',actorId:t.id,actor:t.name,role:t.actor.role,scope:'active-preview',title:'Advance restante — destino a escolher',steps:[{name:'Advance',action:'Move Action',cost:0,detail:'Speed preparada '+speed+'; escolha destino e valide caminho no Foundry.'}],cost:0,remaining:pool,directDamage:0,beneficiaries:[],spatial:null,legality:'conditional',notes:['Ação complementar sem caminho calculado; movimento parcial e custo real não rastreados.']});
     }
   }
+  if(report.turnState){const t=report.tokens.find(t=>t.id===report.turnState.actorId);if(t){for(const c of result.activeCandidates.filter(c=>c.actorId===t.id))c.tradeoff=actionTradeoff(t,report.turnState,candidateActions(c));for(const p of result.activePlans.filter(p=>p.actorId===t.id))p.tradeoff=actionTradeoff(t,report.turnState,p.steps.map(s=>s.action==='Main Action'?(s.name==='Defend'?'defend':'main'):s.action==='Move Action'?'move':s.action==='Maneuver'?'maneuver':null).filter(Boolean));}}
   const compare=(a,b)=>Number(b.scoreBasis==='conditional-net')-Number(a.scoreBasis==='conditional-net')||Number(b.spatial?.status==='path-found')-Number(a.spatial?.status==='path-found')||b.score-a.score||a.movementCost-b.movementCost||a.cost-b.cost||a.actor.localeCompare(b.actor)||a.target.localeCompare(b.target);
   result.candidates.sort(compare);result.activeCandidates.sort(compare);
   result.candidateTruncated=result.candidates.length>30;result.candidates=result.candidates.slice(0,30);result.activeCandidates=result.activeCandidates.slice(0,30);
