@@ -56,6 +56,8 @@ export function planForChoice(report,choice){
   p.initialPosition=at(t);p.initialTargetPosition=at(target);p.initialSpeed=t.actor.speed;
   p.initialStatus=[...(t.actor.status??[])].sort();
   p.initialMalice=report.malice?.value??null;
+  const members=new Set((report.combat?.combatants??[]).map(m=>m.tokenId));
+  p.verificationSpec={squareGrid:report.scene?.grid?.isSquare??null,speedTargets:report.tokens.filter(o=>members.has(o.id)&&o.actor?.rawSystem?.monster?.keywords?.includes('goblin')).map(o=>({id:o.id,name:o.name,base:o.actor.speed}))};
   p.steps=p.steps.map((s,index)=>({...s,index,slot:stepSlot(s)}));
   return p;
 }
@@ -137,11 +139,12 @@ export function lockedChecks(report,s){
     if(remainingBudget(t,s,pending.map(x=>x.slot).filter(x=>countable.has(x))).status==='illegal')messages.push('As ações registradas/condições atuais conflitam com o orçamento do roteiro.');
     if(JSON.stringify([...(t.actor.status??[])].sort())!==JSON.stringify(p.initialStatus))messages.push('Condições da criatura mudaram desde a escolha; confirme a legalidade das etapas restantes.');
     // Expected movement can change speed through Goblin Mode. Show difference, never add speed twice.
-    if(t.actor.speed!==p.initialSpeed)messages.push('Speed mudou desde a escolha. Confira custos do caminho pendente.');
+    const expectedSpeed=p.initialSpeed+(p.steps.slice(0,l.cursor).some(x=>x.name==='Goblin Mode')?2:0);
+    if(t.actor.speed!==p.initialSpeed&&t.actor.speed!==expectedSpeed)messages.push('Speed mudou desde a escolha. Confira custos do caminho pendente.');
     const next=pending[0],advanceDone=p.steps.slice(0,l.cursor).some(x=>x.slot==='move');
     const plannedPosition=advanceDone?p.spatial?.advancePath?.at(-1):null;
-    if(plannedPosition&&at(t)!==plannedPosition.i+','+plannedPosition.j)messages.push('Posição atual diverge do destino original do Advance.');
-    else if(!advanceDone&&at(t)!==p.initialPosition)messages.push('Posição atual mudou. Pode ser movimento já realizado; confirme a etapa ou revise o caminho.');
+    if(plannedPosition&&at(t)!==plannedPosition.i+','+plannedPosition.j&&!(next.name.includes('Charge')&&p.spatial?.chargePath?.some(q=>at(t)===q.i+','+q.j)))messages.push('Posição atual diverge do destino original do Advance.');
+    else if(!advanceDone&&at(t)!==p.initialPosition&&!(next.slot==='move'&&p.spatial?.advancePath?.some(q=>at(t)===q.i+','+q.j))&&!(next.name.includes('Charge')&&p.spatial?.chargePath?.some(q=>at(t)===q.i+','+q.j)))messages.push('Posição atual mudou. Pode ser movimento já realizado; confirme a etapa ou revise o caminho.');
     if(p.targetId&&(!target||target.hidden||target.side!=='hero'||report.combat?.combatants?.find(x=>x.tokenId===p.targetId)?.defeated||target.actor?.status?.includes('dead')))messages.push('Alvo original ausente, oculto, derrotado ou mudou de lado. Reavalie antes de atacar.');
     else if(target&&at(target)!==p.initialTargetPosition)messages.push('Alvo original mudou de posição; confirme alcance e Line of Effect.');
     if(next.slot==='main'&&target&&p.spatial?.kind!=='charge'&&p.spatial?.kind!=='advance-charge'&&!next.name.includes('Charge')){

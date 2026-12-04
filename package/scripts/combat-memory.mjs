@@ -78,6 +78,11 @@ export class CombatMemory{
   turnEvent(type,state,data={}){
     const edge=type==='ACTIVATION_STARTED'?this.pendingFrame:type==='ACTIVATION_ENDED'?this.active?.latest:null;
     if(edge)data={...data,observedBoundary:{context:edge.context,malice:edge.malice,actor:edge.tokens.find(t=>t.id===state.actorId)??null,partial:edge.partial,kind:type==='ACTIVATION_STARTED'?'first-observed':'last-observed'}};
+    if(['PLAN_SELECTED','STEP_CONFIRMED','RECORD_UNDONE','PLAN_ABANDONED','PLAN_RELEASED','ACTIVATION_ENDED'].includes(type)&&this.active?.latest){
+      const p=state.locked?.plan??data.plan,ids=new Set([state.actorId,p?.targetId,...(p?.verificationSpec?.speedTargets??[]).map(t=>t.id),...(p?.beneficiaries??[]).map(t=>t.id)]);
+      const frame=this.active.latest;
+      data={...data,verificationFrame:{malice:frame.malice,partial:frame.partial,tokens:frame.tokens.filter(t=>ids.has(t.id))}};
+    }
     this.push(type,data,state);
     if(type==='ACTIVATION_STARTED'||type==='ACTIVATION_ENDED'||type==='PLAN_SELECTED'||type==='PLAN_ABANDONED'||type==='PLAN_RELEASED')this.warningKey=null;
   }

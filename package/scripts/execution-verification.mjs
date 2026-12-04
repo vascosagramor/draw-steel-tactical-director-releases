@@ -1,0 +1,163 @@
+// Observational comparison, never proof of causality, action legality or consumption.
+// Sequence numbers, not chat timestamps, define windows. No world mutation.
+const finite=Number.isFinite;
+const num=x=>finite(x)?x:null;
+const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const cell=p=>p&&Number.isInteger(p.i)&&Number.isInteger(p.j)?p:null;
+const distance=(a,b)=>a&&b?Math.max(Math.abs(a.i-b.i),Math.abs(a.j-b.j)):null;
+const slot=x=>x.slot??({'Move Action':'move','Main Action':'main','Maneuver':'maneuver','Malice Feature':'malice'}[x.action]);
+const name=x=>x.abilityName??x.name;
+const matching=(s,e)=>s.abilityId?e.abilityId===s.abilityId:e.name===name(s);
+const check=(kind,status,detail,data={})=>({...data,kind,status,detail});
+const frameToken=(frame,id)=>frame?.tokens?.find(t=>t.id===id);
+const position=p=>p?.cells?.length===1?cell(p.cells[0]):null;
+export function movementEvidence(events,actorId){
+  const rows=events.filter(e=>e.type==='POSITION_CHANGED'&&e.tokenId===actorId);
+  let total=0,unknown=0,prior=null,first=null,last=null;
+  for(const e of rows){
+    const a=position(e.before),b=position(e.after);
+    const d=distance(a,b);
+    // Different elevations, layers, footprints or discontinuous samples cannot
+    // be interpreted as planar distance. Retain known contributions separately.
+    if(d===null||!finite(e.before?.elevation)||!finite(e.after?.elevation)||e.before.elevation!==e.after.elevation||(e.before.levelId??null)!==(e.after.levelId??null)||prior&&!eq(prior,e.before)){unknown++;}
+    else total+=d;
+    first??=a;last=b;prior=e.after;
+  }
+  return {observed:total,events:rows.length,unknown,first,last,metric:'sampled-geometric-lower-bound',causality:'unassigned'};
+}
+export function maliceEvidence(events,baseline,end){
+  const rows=events.filter(e=>e.type==='MALICE_CHANGED');
+  let spent=0,gained=0,unknown=0,previous=num(baseline);
+  for(const e of rows){
+    if(!finite(e.before)||!finite(e.after)||!finite(e.delta)||e.delta!==e.after-e.before||previous!==null&&previous!==e.before){unknown++;}
+    if(finite(e.delta)){spent+=Math.max(0,-e.delta);gained+=Math.max(0,e.delta);}
+    previous=num(e.after);
+  }
+  const net=finite(baseline)&&finite(end)?baseline-end:null;
+  const reliable=net!==null&&unknown===0&&net===spent-gained;
+  return {baseline:num(baseline),end:num(end),decreases:spent,increases:gained,netDecrease:net,events:rows.length,unknown,consistent:reliable,causality:'unassigned'};
+}
+function plannedMove(p,s){
+  if(slot(s)==='move')return num(p.spatial?.advanceCost??(p.spatial?.chargeCost>0?null:p.spatial?.totalCost));
+  if(slot(s)==='main'&&p.spatial?.chargeCost>0)return num(p.spatial.chargeCost);
+  return null;
+}
+function moveCap(p,s,index){
+  if(plannedMove(p,s)===null||!finite(p.initialSpeed))return null;
+  return p.initialSpeed+(p.steps.slice(0,index).some(x=>x.name==='Goblin Mode')?2:0);
+}
+function stateAt(frame,id){return frameToken(frame,id)?.speed??null;}
+function speedEvidence(p,window,begin,end){
+  const targets=p.verificationSpec?.speedTargets??[{id:p.actorId,name:p.actor,base:p.initialSpeed}];
+  return targets.map(t=>{
+    const baseline=stateAt(begin,t.id)??num(t.base),expected=finite(baseline)?baseline+2:null,actual=stateAt(end,t.id);
+    const changes=window.filter(e=>e.type==='ACTOR_STATE_CHANGED'&&e.tokenId===t.id);
+    const observed=expected!==null&&actual===expected;
+    return {id:t.id,name:t.name,baseline,expected,actual:num(actual),observed,transientMatch:expected!==null&&changes.some(e=>e.after?.speed===expected),changeEvents:changes.length};
+  });
+}
+const flags=rows=>rows.some(x=>x.status==='divergence')?'divergence':rows.some(x=>x.status==='unknown')?'unknown':rows.some(x=>x.status==='pending')?'pending':'consistent';
+function resourceCheck(cost,resource,confirmed,quality){
+  if(!finite(cost)||!quality||!resource.consistent)return check('malice','unknown','Saldo ou janela de observação incompletos.',resource);
+  if(cost===0&&!resource.decreases)return check('malice','consistent','Sem redução de Malice observada na janela.',resource);
+  if(resource.decreases===cost&&resource.increases===0)return check('malice','consistent','Redução observada compatível com o custo; autoria não comprovada.',resource);
+  return check('malice',confirmed?'divergence':'pending','Custo planejado e reduções observadas diferem ou houve ganhos simultâneos. Confira outros gastos/ganhos e o efeito aplicado.',resource);
+}
+function isGeometrySupported(p){return p.verificationSpec?.squareGrid===true||p.spatial?.status==='path-found'&&p.verificationSpec?.squareGrid!==false;}
+export function verifyPlan(selection,events,{cursor=0,frame=null,partial=false,status='active',undone=false}={}){
+  const p=selection.plan,baseline=selection.verificationFrame;
+  const scoped=events.filter(e=>e.seq>selection.seq&&e.activation?.serial===selection.activation?.serial);
+  const steps=p.steps??[],confirmed=new Map();
+  // A correction invalidates that confirmation, but cannot undo native events.
+  for(const e of scoped){
+    if(e.type==='STEP_CONFIRMED'&&e.lockId===selection.lockId)confirmed.set(e.index,e);
+    if(e.type==='RECORD_UNDONE'&&e.event?.lockId===selection.lockId)confirmed.delete(e.event.index);
+  }
+  const endpoint=cursor===steps.length&&steps.length?confirmed.get(steps.length-1)?.verificationFrame??frame:frame;
+  const firstPool=baseline?.malice??p.initialMalice??null;
+  const endPool=endpoint?.malice??null;
+  const aggregate=maliceEvidence(scoped,firstPool,endPool);
+  const plannedTotal=steps.reduce((n,s)=>n+(finite(s.cost)?s.cost:0),0);
+  const confirmedCost=steps.slice(0,cursor).reduce((n,s)=>n+(finite(s.cost)?s.cost:0),0);
+  const overallMove=movementEvidence(scoped,p.actorId);
+  const movementSteps=steps.map((s,i)=>({i,cost:plannedMove(p,s),cap:moveCap(p,s,i)})).filter(x=>x.cost!==null);
+  const cap=movementSteps.length&&movementSteps.every(x=>x.cap!==null)?movementSteps.reduce((n,x)=>n+x.cap,0):null;
+  const quality=!partial&&!undone&&!!baseline&&!!endpoint&&baseline.partial!==true&&endpoint.partial!==true;
+  let priorSeq=selection.seq,priorFrame=baseline??{malice:firstPool};
+  const results=steps.map((s,i)=>{
+    const conf=confirmed.get(i),done=i<cursor,next=i===cursor&&status==='active';
+    if(!done&&!next)return {index:i,name:s.name,confirmed:false,status:'pending',checks:[]};
+    const boundary=conf?.verificationFrame??(next?endpoint:null);
+    const window=scoped.filter(e=>e.seq>priorSeq&&(!conf||e.seq<conf.seq));
+    const stepQuality=quality&&!!priorFrame&&!!boundary&&priorFrame.partial!==true&&boundary.partial!==true;
+    const checks=[],cost=resourceCheck(s.cost,maliceEvidence(window,priorFrame?.malice,boundary?.malice),done,stepQuality);
+    if(s.cost>0||cost.decreases>0)checks.push(cost);
+    // Match the original ability within the whole plan, allowing delayed step
+    // confirmations. Repeated names/IDs or multiple uses are ambiguous.
+    if(s.abilityId||!['Advance','Defend','Charge (Melee Free Strike)'].includes(s.name)){
+      const observed=scoped.filter(e=>e.type==='ABILITY_OBSERVED'&&matching(s,e));
+      const repeated=steps.filter(x=>s.abilityId&&x.abilityId?s.abilityId===x.abilityId:name(s)===name(x)).length!==1;
+      const unique=observed.length===1&&!repeated;
+      const outside=unique&&!window.some(e=>e.seq===observed[0].seq);
+      checks.push(check('ability',unique?'consistent':done?'unknown':'pending',unique?(outside?'Habilidade observada fora da janela de confirmação; execução não comprovada.':'Habilidade observada; resolução não comprovada.'):observed.length?'Invocações ambíguas; não atribuídas à etapa.':'Invocação não observada.',{eventIds:observed.map(e=>e.id),outsideWindow:outside}));
+    }
+    if(s.name==='Goblin Mode'){
+      const speed=speedEvidence(p,window,priorFrame,boundary);
+      const all=speed.length>0&&speed.every(x=>x.observed);
+      const missing=speed.some(x=>x.expected!==null&&!x.observed&&x.actual!==null);
+      checks.push(check('speed',!stepQuality?'unknown':all?'consistent':done?(missing?'divergence':'unknown'):'pending',all?'Speed compatível com +2 observado; não prova origem ou duração.':'Aumento de Speed esperado não observado para todos os goblins. Confirme aplicação manual.',{targets:speed}));
+    }
+    if(s.name==='Get Reckless!')checks.push(check('effect',done?'unknown':'pending','Edge nos aliados e proteção opcional não são verificáveis pelo saldo ou carta de habilidade. Confirme os efeitos.'));
+    if(plannedMove(p,s)!==null){
+      const m=movementEvidence(window,p.actorId),max=moveCap(p,s,i),planned=plannedMove(p,s);
+      const goal=slot(s)==='move'?cell(p.spatial?.advancePath?.at(-1)):cell(p.spatial?.chargePath?.at(-1));
+      const actual=position(frameToken(boundary,p.actorId)?.position)??m.last;
+      const off=goal&&actual?!eq(goal,actual):null;
+      const over=max!==null&&m.observed>max;
+      const moveStatus=!isGeometrySupported(p)||!stepQuality||m.unknown?'unknown':over?'divergence':!done?'pending':off?'divergence':m.events&&off===false?'consistent':'unknown';
+      checks.push(check('movement',moveStatus,'Deslocamento geométrico amostrado; não é custo de movimento nem identifica Advance, Charge, Shift ou Forced Movement.',{...m,plannedCost:planned,simulatedCap:max,remainingUpperBound:max!==null&&!m.unknown&&stepQuality&&isGeometrySupported(p)?Math.max(0,max-m.observed):null,recordedSpeed:stateAt(boundary,p.actorId),destination:goal,actualDestination:actual,destinationDiffers:off,possibleExcess:over}));
+    }
+    if(conf){priorSeq=conf.seq;priorFrame=conf.verificationFrame??null;}
+    return {index:i,name:s.name,confirmed:done,status:done?flags(checks.length?checks:[check('execution','unknown','Sem evidência mecânica específica.')]):'pending',checks};
+  });
+  const targetDeltas=scoped.filter(e=>e.type==='STAMINA_CHANGED'&&e.tokenId===p.targetId).map(e=>({seq:e.seq,delta:e.delta,temporaryDelta:e.temporaryDelta}));
+  const completed=cursor===steps.length&&steps.length>0;
+  const aggregateCost=resourceCheck(completed?plannedTotal:confirmedCost,aggregate,completed,quality);
+  const movementOver=cap!==null&&overallMove.observed>cap&&isGeometrySupported(p);
+  const movementWarning=movementOver?'Deslocamento total observado excede o orçamento simulado; confirme movimentos adicionais.':null;
+  const overall=flags([aggregateCost,...results.filter(x=>x.confirmed).map(x=>({status:x.status})),...(movementOver?[{status:'divergence'}]:[]),...(!quality?[{status:'unknown'}]:[])]);
+  return {schema:1,serial:selection.activation?.serial,lockId:selection.lockId,actorId:p.actorId,title:p.title,status:completed?'completed':status,cursor,total:steps.length,quality:quality?'sampled':'partial-or-corrected',verdict:completed?overall:'pending',steps:results,malice:{...aggregate,plannedTotal,confirmedCost,status:aggregateCost.status},movement:{...overallMove,geometrySupported:isGeometrySupported(p),plannedCost:movementSteps.length?movementSteps.reduce((n,x)=>n+x.cost,0):null,simulatedCap:cap,possibleExcess:movementOver,warning:movementWarning},target:{id:p.targetId??null,expectedDamage:num(p.directDamage),staminaChanges:targetDeltas,causality:'unassigned'},notes:['Janelas entre confirmações são temporais, não causais. Valores podem incluir eventos alheios, atrasos e amostras perdidas.','Compatível significa apenas evidência observada compatível; não garante execução integral ou legalidade.']};
+}
+// Replay retained journal. Freeze at final confirmation, reopen on undo; never
+// mix an abandoned plan or another activation with the currently pinned plan.
+export function deriveExecution(memory,state){
+  const sessions=[];
+  for(const s of memory?.sessions??[]){
+    const plans=[];let active=null;
+    const finish=(status,frame)=>{if(active){active.status=status;if(!active.frozen)active.frame=frame??active.frame;active=null;}};
+    for(const e of s.events??[]){
+      if(e.type==='PLAN_SELECTED'){
+        finish('superseded',null);
+        active={selection:e,events:[],cursor:0,status:'active',frame:e.verificationFrame,partial:false,undone:false,frozen:false};
+        plans.push(active);continue;
+      }
+      if(!active)continue;
+      if(e.activation?.serial!==active.selection.activation?.serial)continue;
+      const lock=active.selection.lockId;
+      if(e.type==='RECORD_UNDONE'&&e.event?.lockId===lock){active.undone=true;active.frozen=false;active.cursor=e.cursor??Math.max(0,active.cursor-1);active.frame=e.verificationFrame??active.frame;}
+      if(!active.frozen)active.events.push(e);
+      if(e.type==='STEP_CONFIRMED'&&e.lockId===lock){active.cursor=e.cursor;active.frame=e.verificationFrame??active.frame;if(e.cursor===e.total)active.frozen=true;}
+      if((e.type==='PLAN_ABANDONED'||e.type==='PLAN_RELEASED')&&e.lockId===lock)finish(e.type==='PLAN_RELEASED'?'released':'abandoned',e.verificationFrame);
+      else if(e.type==='ACTIVATION_ENDED')finish('ended',e.verificationFrame);
+    }
+    if(active){
+      const current=s.id===memory.activeSessionId&&state?.serial===active.selection.activation?.serial&&state?.locked?.id===active.selection.lockId;
+      if(current&&!active.frozen)active.frame=s.latest;
+      if(!current)active.status='partial';
+    }
+    const results=plans.map(a=>verifyPlan(a.selection,a.events,{cursor:a.cursor,frame:a.frame,status:a.status,partial:s.droppedEvents>0||memory.errors>0||a.status==='partial',undone:a.undone}));
+    sessions.push({sessionId:s.id,plans:results});
+  }
+  const current=state?.locked?sessions.find(s=>s.sessionId===memory.activeSessionId)?.plans.find(p=>p.serial===state.serial&&p.lockId===state.locked.id)??null:null;
+  return {schema:1,current,sessions,missingCurrent:!!state?.locked&&!current,notes:['Verificação observacional local; não há atribuição automática de causa.','Histórico descartado, captura parcial ou correções reduzem a confiança.']};
+}

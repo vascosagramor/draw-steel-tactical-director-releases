@@ -78,16 +78,17 @@ export function turnStateHTML(s){
 }
 export function lockedPlanHTML(s){
   const t=s.turnState,l=t?.locked;if(!l)return '';
-  const p=l.plan,next=p.steps[l.cursor],checks=s.lockedChecks??{},done=!next;
-  const observed=next&&t.observations.some(o=>o.abilityId===next.abilityId&&next.abilityId||o.name===(next.abilityName??next.name));
-  const steps=p.steps.map((x,i)=>'<li class="tda-script-step '+(i<l.cursor?'is-done':i===l.cursor?'is-next':'is-pending')+'"><span class="tda-step-status">'+(i<l.cursor?'Concluída':i===l.cursor?'Próxima etapa':'Pendente')+'</span><b>'+esc(x.name)+'</b><small>'+esc(x.action)+(x.cost?' · '+fmt(x.cost)+' Malice planejada':'')+'</small><p>'+esc(x.detail)+'</p>'+'</li>').join('');
+  const p=l.plan,next=p.steps[l.cursor],checks=s.lockedChecks??{},done=!next,v=s.executionVerification?.current;
+  const observed=next&&v?.steps?.[l.cursor]?.checks?.some(c=>c.kind==='ability'&&c.status==='consistent');
+  const steps=p.steps.map((x,i)=>'<li class="tda-script-step '+(i<l.cursor?'is-done':i===l.cursor?'is-next':'is-pending')+'"><span class="tda-step-status">'+(i<l.cursor?'Concluída':i===l.cursor?'Próxima etapa':'Pendente')+'</span><b>'+esc(x.name)+'</b><small>'+esc(x.action)+(x.cost?' · '+fmt(x.cost)+' Malice planejada':'')+'</small><p>'+esc(x.detail)+'</p>'+verificationStep(v,i)+'</li>').join('');
   return '<article class="tda-card tda-primary tda-locked"><header class="tda-card-head"><span class="tda-kicker">Plano fixado · '+l.cursor+'/'+p.steps.length+'</span><span class="tda-badge">'+(done?'Concluído':'Em execução')+'</span></header><h3>'+esc(p.title)+'</h3>'+
     '<p class="tda-actor-target">'+esc(p.actor)+(p.target?' → '+esc(p.target):'')+'</p>'+
     '<p class="tda-callout">'+(done?'Roteiro concluído. Você pode encerrar o turno no Foundry ou replanejar com o orçamento restante.':'O roteiro original permanece fixo durante as atualizações. Execute no Foundry e confirme cada etapa aqui.')+'</p>'+
     (checks.messages?.length?'<div class="tda-inline-warning"><b>Revisar antes de executar a próxima etapa</b>'+list(checks.messages)+'</div>':'')+
     (observed?'<p class="tda-inline-warning">Uso de habilidade correspondente observado nesta ativação. Confirme se esta etapa foi realmente executada.</p>':'')+
-    (next?'<div class="tda-script-step is-next"><span class="tda-step-status">Próxima: '+(l.cursor+1)+'/'+p.steps.length+'</span><b>'+esc(next.name)+'</b><p>'+esc(next.detail)+'</p>'+cmd('turn-complete','Confirmar etapa executada','data-index="'+l.cursor+'"')+'</div>':'')+
+    (next?'<div class="tda-script-step is-next"><span class="tda-step-status">Próxima: '+(l.cursor+1)+'/'+p.steps.length+'</span><b>'+esc(next.name)+'</b><p>'+esc(next.detail)+'</p>'+verificationStep(v,l.cursor)+cmd('turn-complete','Confirmar etapa executada','data-index="'+l.cursor+'"')+'</div>':'')+
     '<ol class="tda-script">'+steps+'</ol><div class="tda-metrics">'+metric('Dano estimado na escolha',fmt(p.directDamage))+metric('Malice pendente (planejada)',fmt(checks.pendingCost))+metric('Malice atual',fmt(s.malice?.value))+metric('Aliados no plano original',p.beneficiaries?.length??0)+'</div>'+
+    verificationHTML(v)+(s.executionVerification?.missingCurrent?'<p class="tda-inline-warning">Histórico de seleção não retido; conferência indisponível.</p>':'')+
     '<details data-state="locked-route"><summary>Rota original e pressupostos</summary>'+(p.spatial?'<p>Advance: '+esc(path(p.spatial.advancePath))+'</p><p>Charge: '+esc(path(p.spatial.chargePath))+'</p>':'')+list(p.notes??[])+'<p>Estimativas e rota são do momento da escolha. Não são garantia de legalidade atual.</p></details>'+
     '<div class="tda-turn-buttons">'+cmd('turn-abandon',done?'Liberar roteiro / replanejar':'Abandonar plano / replanejar')+'</div><small>As ações confirmadas permanecem no registro ao replanejar. O módulo não executa nem desfaz ações no Foundry.</small></article>';
 }
@@ -141,7 +142,7 @@ function logDetail(e){
 function eventRow(e){
   return '<li><b>'+esc(eventLabels[e.type]??e.type)+'</b> · '+esc(logDetail(e))+(e.causality==='unassigned'?' <small>(sem atribuição causal)</small>':'')+'<small> #'+esc(e.seq)+'</small></li>';
 }
-function activationCard(serial,events,current,session){
+function activationCard(serial,events,current,session,verification=[]){
   const a=events[0]?.activation,final=events.findLast(e=>e.type==='ACTIVATION_ENDED')?.finalState,live=current?.serial===serial?current:null;
   const state=live??final,plans=events.filter(e=>e.type==='PLAN_SELECTED');
   const first=events.find(e=>e.type==='ACTIVATION_STARTED')?.observedBoundary,last=live?session.latest:events.findLast(e=>e.type==='ACTIVATION_ENDED')?.observedBoundary;
@@ -151,6 +152,7 @@ function activationCard(serial,events,current,session){
     '<p>Planos escolhidos: '+plans.length+' · Ações confirmadas no registro: '+fmt(confirmed)+'</p><p>Malice observada na ativação: '+fmt(first?.malice)+' → '+fmt(last?.malice)+'</p>'+
     (locked?'<p>Último roteiro: '+esc(locked.plan?.title)+' · '+esc(locked.cursor)+'/'+esc(locked.plan?.steps?.length)+' etapas</p>':'')+
     (plans.length?'<p>Roteiros: '+esc(plans.map(e=>e.plan?.title).join(' → '))+'</p>':'')+
+    verification.filter(v=>v.serial===serial).map(v=>verificationHTML(v,{history:true})).join('')+
     '<ol class="tda-note-list">'+events.slice(-60).map(eventRow).join('')+'</ol>'+(events.length>60?'<p>Eventos anteriores disponíveis no JSON.</p>':'')+'</details>';
 }
 export function combatLogHTML(s){
@@ -164,8 +166,33 @@ export function combatLogHTML(s){
     return '<section class="tda-section"><h3>'+esc(session.sceneName??session.sceneId)+' · '+(session.id===m.activeSessionId?'Sessão atual':'Segmento anterior')+'</h3>'+
       '<div class="tda-metrics">'+metric('Malice inicial observada',fmt(session.initial?.malice))+metric('Última Malice observada',fmt(session.latest?.malice))+'</div>'+
       '<p>'+session.events.length+' eventos retidos · '+session.droppedEvents+' descartados pelo limite'+(session.latest?.partial?' · Amostragem parcial':'')+'</p>'+
-      activations.slice(0,20).map(([serial,events])=>activationCard(serial,events,current,session)).join('')+(activations.length>20?'<p>Mais ativações no JSON.</p>':'')+
+      activations.slice(0,20).map(([serial,events])=>activationCard(serial,events,current,session,s.executionVerification?.sessions?.find(x=>x.sessionId===session.id)?.plans??[])).join('')+(activations.length>20?'<p>Mais ativações no JSON.</p>':'')+
       '<details data-state="log-combat-'+session.id+'"><summary>Alterações gerais / entre ativações ('+ungrouped.length+')</summary><ol class="tda-note-list">'+ungrouped.slice(-60).map(eventRow).join('')+'</ol>'+(ungrouped.length>60?'<p>Eventos anteriores disponíveis no JSON.</p>':'')+'</details></section>';
   }).join('');
   return '<section class="tda-section"><h2>Combat Log</h2><p class="tda-callout">Memória local da sessão. Alterações de Stamina, posição e Malice são observações, não prova de autoria ou de ação consumida. Histórico anterior à primeira amostragem é desconhecido. Recarregar o navegador apaga a memória.</p><p>Segmentos descartados: '+fmt(m.droppedSessions)+' · Erros de captura: '+fmt(m.errors)+'</p></section>'+sections;
+}
+
+const verificationLabels={consistent:'Compatível',divergence:'Divergência',unknown:'Não verificado',pending:'Pendente'};
+function verificationCheck(c){
+  let detail=c.detail;
+  if(c.kind==='malice')detail+=' Reduções: '+fmt(c.decreases)+' · ganhos: '+fmt(c.increases)+' · saldo '+fmt(c.baseline)+' → '+fmt(c.end)+'.';
+  if(c.kind==='speed')detail+=' '+(c.targets??[]).map(t=>t.name+': '+fmt(t.baseline)+' → '+fmt(t.actual)+' (esperado '+fmt(t.expected)+')').join(' · ');
+  if(c.kind==='movement')detail+=' Planejado: '+fmt(c.plannedCost)+' de custo · observado: '+fmt(c.observed)+' squares · limite simulado: '+fmt(c.simulatedCap)+' · Speed registrada: '+fmt(c.recordedSpeed)+(c.remainingUpperBound!==null?' · restante teórico (máx.): '+fmt(c.remainingUpperBound):'')+(c.possibleExcess?' · possível excesso':'')+(c.destinationDiffers?' · destino divergente':'')+'.';
+  return '<li class="tda-verification-'+esc(c.status)+'"><b>'+esc(verificationLabels[c.status]??c.status)+'</b> · '+esc(detail)+'</li>';
+}
+function verificationStep(v,i){
+  const step=v?.steps?.[i];
+  return step?.checks?.length?'<ul class="tda-note-list tda-verification">'+step.checks.map(verificationCheck).join('')+'</ul>':'';
+}
+export function verificationHTML(v,{history=false}={}){
+  if(!v)return '';
+  const m=v.malice,g=v.movement,done=v.status==='completed';
+  const title=done?(v.verdict==='divergence'?'Concluído com divergências observadas':v.verdict==='unknown'?'Concluído com verificações pendentes':'Concluído · evidências compatíveis'):'Conferência observacional do plano';
+  return '<section class="tda-verification-summary"><h4>'+esc(title)+'</h4>'+
+    '<div class="tda-metrics">'+metric('Malice planejada / reduzida',fmt(m.plannedTotal)+' / '+fmt(m.decreases))+metric('Ganhos observados',fmt(m.increases))+metric('Movimento observado',g.geometrySupported?fmt(g.observed)+' sq':'—')+metric('Orçamento simulado',fmt(g.simulatedCap)+' sq')+'</div>'+
+    (g.warning?'<p class="tda-inline-warning">'+esc(g.warning)+'</p>':'')+
+    (v.quality!=='sampled'?'<p class="tda-inline-warning">Histórico parcial ou corrigido; comparação limitada.</p>':'')+
+    (v.target?.staminaChanges?.length?'<p>Variações de Stamina do alvo no roteiro: '+esc(v.target.staminaChanges.map(x=>signed(x.delta)).join(', '))+' (sem atribuição causal).</p>':'')+
+    '<p class="tda-section-note">Deslocamento amostrado não é custo real; reduções de Malice e efeitos não provam autoria. Confirmação continua manual.</p>'+
+    (history?'<details data-state="verification-'+esc(v.serial)+'-'+esc(v.lockId)+'"><summary>Conferência por etapa · '+esc(v.title)+'</summary>'+v.steps.map((s,i)=>'<p><b>'+esc(s.name)+'</b> · '+(s.confirmed?'Confirmada':'Não confirmada')+'</p>'+verificationStep(v,i)).join('')+'</details>':'')+'</section>';
 }
